@@ -7,13 +7,22 @@ export const logger = pino({
       "req.headers.authorization",
       "req.headers.cookie",
       "req.headers[\"x-api-key\"]",
+      "req.headers[\"x-admin-key\"]",
       "req.body.password",
       "req.body.token",
       "req.body.accessToken",
       "req.body.refreshToken",
+      "req.body.secret",
+      "req.body.apiKey",
       "password",
       "authorization",
-      "apiKey"
+      "apiKey",
+      "secret",
+      "ADMIN_API_KEY",
+      "API_KEY_PEPPER",
+      "DATABASE_URL",
+      "REDIS_PASSWORD",
+      "metricsBearerToken"
     ],
     censor: "[REDACTED]"
   },

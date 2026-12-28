@@ -28,3 +28,5 @@ Restart:
 ```
 
 Start the optional local metrics, dashboards, and tracing stack with `pnpm docker:observability`. See [observability.md](./observability.md) for credentials, endpoints, and OTLP configuration.
+
+The GitHub Actions workflows run validation and build the container on pull requests and pushes to `main`. The container workflow publishes to GHCR only when the repository variable `ENABLE_CONTAINER_PUBLISH` is set to `true`; it uses the workflow's scoped `GITHUB_TOKEN`. See [production deployment](./production-deployment.md) for Render, Vercel, managed PostgreSQL, and Redis setup.

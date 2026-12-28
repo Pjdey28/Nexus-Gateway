@@ -37,4 +37,16 @@ describe("parseEnvironment", () => {
     expect(config.OTEL_EXPORTER_OTLP_ENDPOINT).toBe("http://localhost:4318");
     expect(config.OTEL_SERVICE_NAME).toBe("nexus-gateway-test");
   });
+
+  it("only accepts explicit HTTP(S) CORS origins", () => {
+    expect(parseEnvironment({
+      CORS_ORIGINS: "https://console.example.com,http://localhost:5173"
+    }).CORS_ORIGINS).toEqual([
+      "https://console.example.com",
+      "http://localhost:5173"
+    ]);
+    expect(() => parseEnvironment({
+      CORS_ORIGINS: "https://console.example.com/admin"
+    })).toThrow("CORS_ORIGINS must contain comma-separated HTTP(S) origins without paths");
+  });
 });

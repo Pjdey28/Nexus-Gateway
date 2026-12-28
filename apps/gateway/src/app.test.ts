@@ -1,10 +1,90 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { HttpError } from "@nexus/errors";
 import { createApp } from "./app.js";
 import { createServer } from "node:http";
 
 describe("gateway HTTP integration", () => {
+  it("adds security headers and only allows configured CORS origins", async () => {
+    const app = createApp({ corsOrigins: ["https://console.example.com"] });
+    const health = await app.inject({ method: "GET", url: "/health" });
+    expect(health.headers["x-content-type-options"]).toBe("nosniff");
+
+    const allowed = await app.inject({
+      method: "OPTIONS",
+      url: "/health",
+      headers: {
+        origin: "https://console.example.com",
+        "access-control-request-method": "GET"
+      }
+    });
+    expect(allowed.headers["access-control-allow-origin"]).toBe("https://console.example.com");
+
+    const blocked = await app.inject({
+      method: "OPTIONS",
+      url: "/health",
+      headers: {
+        origin: "https://attacker.example",
+        "access-control-request-method": "GET"
+      }
+    });
+    expect(blocked.headers["access-control-allow-origin"]).toBeUndefined();
+    await app.close();
+  });
+
+  it("rejects request bodies larger than the configured limit", async () => {
+    const app = createApp();
+    const response = await app.inject({
+      method: "POST",
+      url: "/tenant/me",
+      payload: { value: "x".repeat(1_048_600) }
+    });
+    expect(response.statusCode).toBe(413);
+    await app.close();
+  });
+
+  it("rate limits failed administrator authentication attempts", async () => {
+    const redisConsume = vi.fn(async () => ({
+      allowed: false,
+      count: 11,
+      remaining: 0,
+      resetSeconds: 45
+    }));
+    const app = createApp({
+      adminApiKey: "known-test-admin-key",
+      redisConsume
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: "/admin/status",
+      headers: { "x-admin-key": "invalid-test-key" }
+    });
+    expect(response.statusCode).toBe(429);
+    expect(response.headers["retry-after"]).toBe("45");
+    expect(redisConsume).toHaveBeenCalledWith(
+      expect.stringContaining("nexus:admin:failed-auth:"),
+      10,
+      60
+    );
+    await app.close();
+  });
+
+  it("does not rate limit valid administrator authentication", async () => {
+    const redisConsume = vi.fn();
+    const app = createApp({
+      adminApiKey: "known-test-admin-key",
+      redisConsume
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: "/admin/status",
+      headers: { "x-admin-key": "known-test-admin-key" }
+    });
+    expect(response.statusCode).toBe(200);
+    expect(redisConsume).not.toHaveBeenCalled();
+    await app.close();
+  });
+
   it("returns a healthy response for GET /health", async () => {
     const app = createApp();
     const response = await app.inject({ method: "GET", url: "/health" });
@@ -251,6 +331,7 @@ describe("gateway HTTP integration", () => {
           method: request.method,
           url: request.url,
           apiKey: request.headers["x-api-key"] ?? null,
+          adminKey: request.headers["x-admin-key"] ?? null,
           body
         }));
       });
@@ -290,11 +371,15 @@ describe("gateway HTTP integration", () => {
     const response = await app.inject({
       method: "GET",
       url: "/echo?value=hello",
-      headers: { "x-api-key": "ngw_live_test" }
+      headers: {
+        "x-api-key": "ngw_live_test",
+        "x-admin-key": "admin-secret-must-not-forward"
+      }
     });
     expect(response.statusCode).toBe(200);
     expect(response.json().url).toBe("/echo?value=hello");
     expect(response.json().apiKey).toBeNull();
+    expect(response.json().adminKey).toBeNull();
     await app.close();
     await new Promise<void>((resolve, reject) => {
       upstream.close((error) => error ? reject(error) : resolve());

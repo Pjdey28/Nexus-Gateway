@@ -20,6 +20,7 @@ model Tenant {
   upstreams     UpstreamService[]
   ratePolicies  RateLimitPolicy[]
   requestLogs   RequestLog[]
+  auditLogs     AuditLog[]
 }
 
 model ApiKey {
@@ -109,4 +110,22 @@ model RequestLog {
   @@index([tenantId, createdAt])
   @@index([statusCode])
   @@index([route])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  actor      String
+  action     String
+  targetType String
+  targetId   String?
+  tenantId   String?
+  requestId  String?
+  details    Json?
+  createdAt  DateTime @default(now())
+
+  tenant Tenant? @relation(fields: [tenantId], references: [id], onDelete: SetNull)
+
+  @@index([tenantId, createdAt])
+  @@index([action, createdAt])
+  @@index([createdAt])
 }

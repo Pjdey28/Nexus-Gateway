@@ -8,11 +8,13 @@ import { env } from "@nexus/config";
 import { HttpError } from "@nexus/errors";
 import { z, ZodError } from "zod";
 import replyFrom from "@fastify/reply-from";
+import helmet from "@fastify/helmet";
 import { CircuitBreaker } from "./resilience/circuit-breaker.js";
 import { selectRoundRobin, selectWeighted, type LoadBalancingTarget } from "./resilience/load-balancer.js";
 import { metrics, type MetricRecord } from "@nexus/metrics";
 import { loggingPlugin } from "./plugins/logging.js";
 import { middlewarePlugin } from "./plugins/middleware.js";
+import { corsPlugin } from "./plugins/cors.js";
 import { tracingPlugin } from "./plugins/tracing.js";
 import { injectTraceHeaders } from "@nexus/tracing";
 import { ERROR_CODES, HTTP_STATUS } from "@nexus/constants";
@@ -32,6 +34,8 @@ export interface AppDependencies {
   circuitBreaker?: CircuitBreaker;
   analyticsRecorder?: (record: MetricRecord & { tenantId: string }) => Promise<void>;
   metricsBearerToken?: string;
+  adminApiKey?: string;
+  corsOrigins?: string[];
 }
 
 export interface RateLimitResult {
@@ -67,18 +71,62 @@ declare module "fastify" {
 }
 
 const developmentPepper = randomBytes(32).toString("hex");
+const adminFailureLimit = 10;
+const adminFailureWindowMs = 60_000;
+const localAdminFailures = new Map<string, { count: number; expiresAt: number }>();
+
+function consumeLocalAdminFailure(ip: string): RateLimitResult {
+  const now = Date.now();
+  for (const [key, value] of localAdminFailures) {
+    if (value.expiresAt <= now) {
+      localAdminFailures.delete(key);
+    }
+  }
+  if (!localAdminFailures.has(ip) && localAdminFailures.size >= 10_000) {
+    const oldestIp = localAdminFailures.keys().next().value;
+    if (oldestIp) {
+      localAdminFailures.delete(oldestIp);
+    }
+  }
+
+  const current = localAdminFailures.get(ip);
+  const attempt = current && current.expiresAt > now
+    ? current
+    : { count: 0, expiresAt: now + adminFailureWindowMs };
+  attempt.count += 1;
+  localAdminFailures.set(ip, attempt);
+  const resetSeconds = Math.max(1, Math.ceil((attempt.expiresAt - now) / 1000));
+  return {
+    allowed: attempt.count <= adminFailureLimit,
+    count: attempt.count,
+    remaining: Math.max(0, adminFailureLimit - attempt.count),
+    resetSeconds
+  };
+}
+
+function secretsMatch(supplied: string, expected: string): boolean {
+  const suppliedBuffer = Buffer.from(supplied);
+  const expectedBuffer = Buffer.from(expected);
+  return suppliedBuffer.length === expectedBuffer.length &&
+    timingSafeEqual(suppliedBuffer, expectedBuffer);
+}
 
 export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   const app = Fastify({
-    loggerInstance: logger as FastifyBaseLogger
+    loggerInstance: logger as FastifyBaseLogger,
+    bodyLimit: 1_048_576,
+    requestTimeout: 30_000
   });
 
+  const adminApiKey = dependencies.adminApiKey ?? env.ADMIN_API_KEY;
+  const allowedOrigins = dependencies.corsOrigins ?? env.CORS_ORIGINS;
+  app.register(helmet);
   tracingPlugin(app);
   loggingPlugin(app);
   middlewarePlugin(app);
   app.register(replyFrom);
 
-  const metricsBearerToken = dependencies.metricsBearerToken ?? env.ADMIN_API_KEY;
+  const metricsBearerToken = dependencies.metricsBearerToken ?? adminApiKey;
   const authenticateMetrics = async (
     request: import("fastify").FastifyRequest,
     reply: import("fastify").FastifyReply
@@ -98,12 +146,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     const supplied = authorization?.startsWith("Bearer ")
       ? authorization.slice("Bearer ".length)
       : "";
-    const suppliedBuffer = Buffer.from(supplied);
-    const expectedBuffer = Buffer.from(metricsBearerToken);
-    if (
-      suppliedBuffer.length !== expectedBuffer.length ||
-      !timingSafeEqual(suppliedBuffer, expectedBuffer)
-    ) {
+    if (!secretsMatch(supplied, metricsBearerToken)) {
       return reply.status(401).send({
         success: false,
         error: { code: "UNAUTHORIZED", message: "Invalid metrics credentials" }
@@ -117,6 +160,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     metrics.requestStarted();
     done();
   });
+  corsPlugin(app, allowedOrigins);
   app.addHook("onSend", (request, reply, payload, done) => {
     const started = requestStarted.get(request) ?? Date.now();
     const latencyMs = Math.max(0, Date.now() - started);
@@ -194,6 +238,20 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
           code: ERROR_CODES.VALIDATION_ERROR,
           message: "Validation failed",
           details: error.validation
+        }
+      });
+    }
+
+    if (
+      typeof error.statusCode === "number" &&
+      error.statusCode >= 400 &&
+      error.statusCode < 500
+    ) {
+      return reply.status(error.statusCode).send({
+        success: false,
+        error: {
+          code: error.code ?? "BAD_REQUEST",
+          message: error.statusCode === 413 ? "Request body is too large" : error.message
         }
       });
     }
@@ -307,6 +365,23 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     updatedAt: key.updatedAt
   });
 
+  const adminAuditData = (
+    request: import("fastify").FastifyRequest,
+    action: string,
+    targetType: string,
+    targetId: string,
+    tenantId: string | null,
+    details?: Record<string, string | number | boolean | string[]>
+  ) => ({
+    actor: "administrator",
+    action,
+    targetType,
+    targetId,
+    tenantId,
+    requestId: request.id,
+    ...(details ? { details } : {})
+  });
+
   const authenticateTenant = async (request: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply): Promise<void> => {
     const header = request.headers["x-api-key"];
     const secret = Array.isArray(header) ? header[0] : header;
@@ -364,7 +439,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     request: import("fastify").FastifyRequest,
     reply: import("fastify").FastifyReply
   ): Promise<void> => {
-    if (!env.ADMIN_API_KEY) {
+    if (!adminApiKey) {
       return reply.status(503).send({
         success: false,
         error: { code: "SERVICE_UNAVAILABLE", message: "Administrator authentication is not configured" }
@@ -373,22 +448,36 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
 
     const header = request.headers["x-admin-key"];
     const supplied = Array.isArray(header) ? header[0] : header;
-    if (!supplied) {
-      return reply.status(401).send({
+    if (!supplied || !secretsMatch(supplied, adminApiKey)) {
+      let attempt: RateLimitResult;
+      try {
+        attempt = dependencies.redisConsume
+          ? await dependencies.redisConsume(
+              `nexus:admin:failed-auth:${request.ip}`,
+              adminFailureLimit,
+              adminFailureWindowMs / 1000
+            )
+          : consumeLocalAdminFailure(request.ip);
+      } catch (error) {
+        request.log.error({ err: error }, "Administrator authentication rate limiter failed");
+        return reply.status(503).send({
+          success: false,
+          error: { code: "SERVICE_UNAVAILABLE", message: "Administrator authentication is temporarily unavailable" }
+        });
+      }
+      if (!attempt.allowed) {
+        reply.header("Retry-After", String(attempt.resetSeconds));
+        return reply.status(429).send({
+          success: false,
+          error: { code: "RATE_LIMITED", message: "Too many failed administrator authentication attempts" }
+        });
+      }
+      return reply.status(supplied ? 403 : 401).send({
         success: false,
-        error: { code: "UNAUTHORIZED", message: "Missing administrator key" }
-      });
-    }
-
-    const suppliedBuffer = Buffer.from(supplied);
-    const expectedBuffer = Buffer.from(env.ADMIN_API_KEY);
-    if (
-      suppliedBuffer.length !== expectedBuffer.length ||
-      !timingSafeEqual(suppliedBuffer, expectedBuffer)
-    ) {
-      return reply.status(403).send({
-        success: false,
-        error: { code: "FORBIDDEN", message: "Invalid administrator key" }
+        error: {
+          code: supplied ? "FORBIDDEN" : "UNAUTHORIZED",
+          message: supplied ? "Invalid administrator key" : "Missing administrator key"
+        }
       });
     }
   };
@@ -399,6 +488,39 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     success: true,
     data: { authenticated: true }
   }));
+
+  app.get("/admin/audit-logs", {
+    preHandler: authenticateAdmin
+  }, async (request) => {
+    const query = z.object({
+      tenantId: z.string().min(1).optional(),
+      action: z.string().trim().min(1).max(100).optional(),
+      from: z.string().datetime().optional(),
+      to: z.string().datetime().optional(),
+      limit: z.coerce.number().int().min(1).max(200).default(100),
+      cursor: z.string().min(1).optional()
+    }).parse(request.query);
+    const logs = await database.auditLog.findMany({
+      where: {
+        ...(query.tenantId ? { tenantId: query.tenantId } : {}),
+        ...(query.action ? { action: query.action } : {}),
+        createdAt: {
+          ...(query.from ? { gte: new Date(query.from) } : {}),
+          ...(query.to ? { lte: new Date(query.to) } : {})
+        }
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: query.limit,
+      ...(query.cursor ? { cursor: { id: query.cursor }, skip: 1 } : {})
+    });
+    return {
+      success: true,
+      data: {
+        items: logs,
+        nextCursor: logs.length === query.limit ? logs[logs.length - 1]?.id ?? null : null
+      }
+    };
+  });
 
   app.get("/admin/tenants", {
     preHandler: authenticateAdmin
@@ -418,7 +540,16 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     }).parse(request.body);
 
     try {
-      const tenant = await database.tenant.create({ data: body });
+      const tenant = await database.$transaction(async (transaction) => {
+        const created = await transaction.tenant.create({ data: body });
+        await transaction.auditLog.create({
+          data: adminAuditData(request, "tenant.create", "tenant", created.id, created.id, {
+            name: created.name,
+            slug: created.slug
+          })
+        });
+        return created;
+      });
       return reply.status(201).send({ success: true, data: tenant });
     } catch (error) {
       if (error && typeof error === "object" && "code" in error && error.code === "P2002") {
@@ -429,6 +560,38 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       }
       throw error;
     }
+  });
+
+  app.patch("/admin/tenants/:tenantId", {
+    preHandler: authenticateAdmin
+  }, async (request, reply) => {
+    const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
+    const body = z.object({
+      name: z.string().trim().min(1).max(200).optional(),
+      active: z.boolean().optional()
+    }).refine((value) => value.name !== undefined || value.active !== undefined).parse(request.body);
+    const current = await database.tenant.findUnique({ where: { id: params.tenantId } });
+    if (!current) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Tenant not found" }
+      });
+    }
+
+    const tenant = await database.$transaction(async (transaction) => {
+      const updated = await transaction.tenant.update({
+        where: { id: current.id },
+        data: body
+      });
+      await transaction.auditLog.create({
+        data: adminAuditData(request, "tenant.update", "tenant", updated.id, updated.id, {
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.active !== undefined ? { active: body.active } : {})
+        })
+      });
+      return updated;
+    });
+    return { success: true, data: tenant };
   });
 
   app.get("/admin/tenants/:tenantId", {
@@ -472,14 +635,23 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     }
 
     const created = generateApiKey(pepper);
-    const apiKey = await database.apiKey.create({
-      data: {
-        tenantId: tenant.id,
-        name: body.name,
-        keyHash: created.hash,
-        prefix: created.prefix,
-        expiresAt: body.expiresAt ? new Date(body.expiresAt) : null
-      }
+    const apiKey = await database.$transaction(async (transaction) => {
+      const key = await transaction.apiKey.create({
+        data: {
+          tenantId: tenant.id,
+          name: body.name,
+          keyHash: created.hash,
+          prefix: created.prefix,
+          expiresAt: body.expiresAt ? new Date(body.expiresAt) : null
+        }
+      });
+      await transaction.auditLog.create({
+        data: adminAuditData(request, "api_key.create", "api_key", key.id, tenant.id, {
+          prefix: key.prefix,
+          ...(key.name ? { name: key.name } : {})
+        })
+      });
+      return key;
     });
 
     return reply.status(201).send({
@@ -532,9 +704,17 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         error: { code: "NOT_FOUND", message: "API key not found" }
       });
     }
-    const revoked = await database.apiKey.update({
-      where: { id: key.id },
-      data: { revokedAt: key.revokedAt ?? new Date() }
+    const revoked = await database.$transaction(async (transaction) => {
+      const updated = await transaction.apiKey.update({
+        where: { id: key.id },
+        data: { revokedAt: key.revokedAt ?? new Date() }
+      });
+      await transaction.auditLog.create({
+        data: adminAuditData(request, "api_key.revoke", "api_key", updated.id, updated.tenantId, {
+          prefix: updated.prefix
+        })
+      });
+      return updated;
     });
     return { success: true, data: toSafeApiKey(revoked) };
   });
@@ -627,8 +807,16 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         error: { code: "NOT_FOUND", message: "Tenant not found" }
       });
     }
-    const upstream = await database.upstreamService.create({
-      data: { tenantId: tenant.id, ...body }
+    const upstream = await database.$transaction(async (transaction) => {
+      const created = await transaction.upstreamService.create({
+        data: { tenantId: tenant.id, ...body }
+      });
+      await transaction.auditLog.create({
+        data: adminAuditData(request, "upstream.create", "upstream", created.id, tenant.id, {
+          name: created.name
+        })
+      });
+      return created;
     });
     return reply.status(201).send({ success: true, data: upstream });
   });
@@ -719,14 +907,23 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       where: { tenantId: tenant.id },
       orderBy: { createdAt: "asc" }
     });
-    const policy = current
-      ? await database.rateLimitPolicy.update({
-          where: { id: current.id },
-          data: body
+    const policy = await database.$transaction(async (transaction) => {
+      const updated = current
+        ? await transaction.rateLimitPolicy.update({
+            where: { id: current.id },
+            data: body
+          })
+        : await transaction.rateLimitPolicy.create({
+            data: { tenantId: tenant.id, name: "default", ...body }
+          });
+      await transaction.auditLog.create({
+        data: adminAuditData(request, "rate_limit.update", "rate_limit_policy", updated.id, tenant.id, {
+          requests: updated.requests,
+          windowSec: updated.windowSec
         })
-      : await database.rateLimitPolicy.create({
-          data: { tenantId: tenant.id, name: "default", ...body }
-        });
+      });
+      return updated;
+    });
     return { success: true, data: policy };
   });
 
@@ -764,15 +961,24 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         error: { code: "NOT_FOUND", message: "Upstream not found" }
       });
     }
-    const route = await database.gatewayRoute.create({
-      data: {
-        tenantId: tenant.id,
-        name: body.name,
-        publicPath: body.publicPath,
-        methods: body.methods,
-        upstreamId: upstreamIds[0],
-        upstreamIds
-      }
+    const route = await database.$transaction(async (transaction) => {
+      const created = await transaction.gatewayRoute.create({
+        data: {
+          tenantId: tenant.id,
+          name: body.name,
+          publicPath: body.publicPath,
+          methods: body.methods,
+          upstreamId: upstreamIds[0],
+          upstreamIds
+        }
+      });
+      await transaction.auditLog.create({
+        data: adminAuditData(request, "route.create", "route", created.id, tenant.id, {
+          name: created.name,
+          methods: created.methods
+        })
+      });
+      return created;
     });
     return reply.status(201).send({ success: true, data: route });
   });
@@ -939,7 +1145,10 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         const safe = { ...headers };
         delete safe.authorization;
         delete safe["x-api-key"];
+        delete safe["x-admin-key"];
         delete safe.host;
+        delete safe["proxy-authorization"];
+        delete safe["proxy-connection"];
         delete safe.connection;
         delete safe["keep-alive"];
         delete safe["transfer-encoding"];

@@ -16,10 +16,15 @@
 | `OTEL_SERVICE_NAME` | `nexus-gateway` | Service name attached to exported traces |
 | `ADMIN_API_KEY` | required in production | Administrator management credential |
 | `API_KEY_PEPPER` | required in production | HMAC pepper for stored API-key hashes |
+| `CORS_ORIGINS` | empty | Comma-separated exact HTTP(S) origins allowed to call the gateway from browsers; empty disables cross-origin access |
 | `POSTGRES_DB` | `nexus_gateway` | Docker PostgreSQL database |
 | `POSTGRES_USER` | `nexus` | Docker PostgreSQL user |
 | `POSTGRES_PASSWORD` | required for Compose | Docker PostgreSQL password |
 | `GRAFANA_ADMIN_USER` | `admin` | Local observability Grafana login |
 | `GRAFANA_ADMIN_PASSWORD` | `local-only-change-me` | Local observability Grafana password; change before exposing Grafana beyond localhost |
+
+`CORS_ORIGINS` accepts exact origins such as `https://console.example.com,http://localhost:5173`; paths, wildcards, and non-HTTP schemes are rejected. An empty value denies cross-origin browser requests. Same-origin requests and non-browser clients are unaffected.
+
+The dashboard's build-time `VITE_API_URL` is separate from gateway runtime variables. Set it to the API base URL when building the dashboard for a different origin; otherwise the dashboard uses the Vite `/api` development proxy.
 
 `DATABASE_URL` is required in production. Do not commit `.env` or production secrets.

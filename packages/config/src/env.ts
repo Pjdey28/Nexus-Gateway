@@ -18,12 +18,34 @@ const EnvironmentSchema = z
     OTEL_SERVICE_NAME: z.string().trim().min(1).default("nexus-gateway"),
     ADMIN_API_KEY: z.string().trim().min(16).optional(),
     API_KEY_PEPPER: z.string().trim().min(32).optional(),
+    CORS_ORIGINS: z.string().default("").transform((value) =>
+      value.split(",").map((origin) => origin.trim()).filter(Boolean)
+    ),
     REDIS_TLS: z
       .enum(["true", "false"])
       .default("false")
       .transform((value) => value === "true")
   })
   .superRefine((value, context) => {
+    for (const origin of value.CORS_ORIGINS) {
+      try {
+        const parsed = new URL(origin);
+        if (
+          parsed.origin !== origin ||
+          (parsed.protocol !== "http:" && parsed.protocol !== "https:")
+        ) {
+          throw new Error("invalid origin");
+        }
+      } catch {
+        context.addIssue({
+          code: "custom",
+          path: ["CORS_ORIGINS"],
+          message: "CORS_ORIGINS must contain comma-separated HTTP(S) origins without paths"
+        });
+        break;
+      }
+    }
+
     if (value.NODE_ENV === "production" && (!value.DATABASE_URL || value.DATABASE_URL.length === 0)) {
       context.addIssue({
         code: "custom",
@@ -93,6 +115,7 @@ export interface Environment {
   OTEL_SERVICE_NAME: string;
   ADMIN_API_KEY?: string;
   API_KEY_PEPPER?: string;
+  CORS_ORIGINS: string[];
   REDIS_TLS: boolean;
 }
 
