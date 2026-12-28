@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nexus Gateway Dashboard</title>
+    <style>
+      :root { color-scheme: light; font-family: Inter, system-ui, sans-serif; }
+      body { margin: 0; background: #f4f7fb; color: #172033; }
+      header { background: #111827; color: white; padding: 20px 32px; }
+      main { max-width: 1100px; margin: 24px auto; padding: 0 16px 48px; }
+      .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; }
+      .card { background: white; border: 1px solid #dde3ec; border-radius: 10px; padding: 16px; }
+      .metric { font-size: 28px; font-weight: 700; }
+      label { display: block; margin: 10px 0 4px; font-weight: 600; }
+      input, select { width: 100%; box-sizing: border-box; padding: 9px; border: 1px solid #cbd5e1; border-radius: 6px; }
+      button { margin-top: 12px; padding: 9px 14px; border: 0; border-radius: 6px; background: #2563eb; color: white; cursor: pointer; }
+      button.secondary { background: #475569; }
+      pre { max-height: 260px; overflow: auto; background: #111827; color: #dbeafe; padding: 12px; border-radius: 8px; }
+      .error { color: #b91c1c; }
+      .success { color: #15803d; }
+    </style>
+  </head>
+  <body>
+    <header><strong>Nexus Gateway</strong> — Management Dashboard</header>
+    <main>
+      <section class="card">
+        <label for="adminKey">Administrator key</label>
+        <input id="adminKey" type="password" autocomplete="off" />
+        <label for="gatewayUrl">Gateway URL</label>
+        <input id="gatewayUrl" value="http://localhost:3000" />
+        <button id="connect">Connect</button>
+        <span id="connectStatus"></span>
+      </section>
+      <section class="grid" id="overview">
+        <article class="card"><div>Total requests</div><div class="metric" id="total">-</div></article>
+        <article class="card"><div>Successful</div><div class="metric" id="successful">-</div></article>
+        <article class="card"><div>Failed</div><div class="metric" id="failed">-</div></article>
+        <article class="card"><div>Average latency</div><div class="metric" id="latency">-</div></article>
+      </section>
+      <section class="grid">
+        <article class="card">
+          <h3>Create tenant</h3>
+          <label>Name</label><input id="tenantName" />
+          <label>Slug</label><input id="tenantSlug" />
+          <button id="createTenant">Create tenant</button>
+        </article>
+        <article class="card">
+          <h3>Create API key</h3>
+          <label>Tenant ID</label><input id="keyTenantId" />
+          <label>Name</label><input id="keyName" />
+          <button id="createKey">Create key</button>
+        </article>
+        <article class="card">
+          <h3>Create upstream</h3>
+          <label>Tenant ID</label><input id="upstreamTenantId" />
+          <label>Name</label><input id="upstreamName" />
+          <label>Base URL</label><input id="upstreamUrl" />
+          <label>Weight</label><input id="upstreamWeight" type="number" value="1" />
+          <button id="createUpstream">Create upstream</button>
+        </article>
+      </section>
+      <section class="card">
+        <h3>System output</h3>
+        <pre id="output">Connect to the gateway to load metrics.</pre>
+      </section>
+    </main>
+    <script type="module" src="./index.js"></script>
+  </body>
+</html>

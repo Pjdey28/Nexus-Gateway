@@ -1,0 +1,5 @@
+ALTER TABLE "GatewayRoute"
+ADD COLUMN "upstreamIds" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[];
+
+ALTER TABLE "UpstreamService"
+ADD COLUMN "weight" INTEGER NOT NULL DEFAULT 1;

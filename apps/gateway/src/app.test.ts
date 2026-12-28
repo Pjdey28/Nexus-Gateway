@@ -24,6 +24,15 @@ describe("gateway HTTP integration", () => {
     await app.close();
   });
 
+  it("returns in-memory gateway metrics", async () => {
+    const app = createApp();
+    const response = await app.inject({ method: "GET", url: "/metrics" });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().success).toBe(true);
+    expect(response.json().data).toHaveProperty("total");
+    await app.close();
+  });
+
   it("returns 400 for an invalid verbose query", async () => {
     const app = createApp();
     const response = await app.inject({ method: "GET", url: "/health?verbose=abc" });

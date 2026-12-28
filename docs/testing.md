@@ -26,3 +26,5 @@ pnpm prisma:seed
 ```
 
 PostgreSQL and Redis integration tests use Docker Compose services. Do not run destructive database commands automatically.
+
+Analytics tests cover metrics totals, latency, status distribution, and tenant-scoped persistence. Dashboard tests cover build inputs and API URL construction.

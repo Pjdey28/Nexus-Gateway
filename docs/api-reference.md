@@ -26,4 +26,10 @@ Send `x-admin-key: <administrator-key>` to administrator endpoints.
 
 Routes may reference multiple upstreams. Healthy targets are selected with round-robin or weighted selection. Upstream failures update a shared Redis-backed circuit-breaker state.
 
+## Analytics
+
+- `GET /metrics`: in-memory gateway metrics.
+- `GET /admin/tenants/:tenantId/analytics?from=&to=`: persisted tenant analytics with optional date range.
+- `GET /admin/tenants/:tenantId/request-logs`: recent redacted request logs.
+
 API-key creation returns the complete secret once. Subsequent list and detail responses omit key hashes and never return the original secret.

@@ -15,3 +15,7 @@ pnpm dev
 ```
 
 The gateway listens on `http://localhost:3000/health` by default.
+
+## Dashboard
+
+Build the dashboard with `pnpm --filter dashboard build`. Open `apps/dashboard/dist/index.html`, or serve that directory with any static HTTP server. It connects to the gateway using an administrator key entered in memory only.

@@ -17,6 +17,7 @@
     { "path": "../../packages/validators" },
     { "path": "../../packages/redis" },
     { "path": "../../packages/database" },
-    { "path": "../../packages/auth" }
+    { "path": "../../packages/auth" },
+    { "path": "../../packages/metrics" }
   ]
 }

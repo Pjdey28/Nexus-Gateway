@@ -14,6 +14,7 @@
   "dependencies": {
     "@fastify/reply-from": "12.5.0",
     "@nexus/auth": "workspace:*",
+    "@nexus/metrics": "workspace:*",
     "@nexus/config": "workspace:*",
     "@nexus/constants": "workspace:*",
     "@nexus/contracts": "workspace:*",

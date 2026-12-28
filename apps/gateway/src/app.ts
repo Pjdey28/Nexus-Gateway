@@ -10,6 +10,7 @@ import { z, ZodError } from "zod";
 import replyFrom from "@fastify/reply-from";
 import { CircuitBreaker } from "./resilience/circuit-breaker.js";
 import { selectRoundRobin, selectWeighted, type LoadBalancingTarget } from "./resilience/load-balancer.js";
+import { metrics, type MetricRecord } from "@nexus/metrics";
 import { loggingPlugin } from "./plugins/logging.js";
 import { middlewarePlugin } from "./plugins/middleware.js";
 import { ERROR_CODES, HTTP_STATUS } from "@nexus/constants";
@@ -27,6 +28,7 @@ export interface AppDependencies {
   routeLookup?: (tenantId: string, publicPath: string) => Promise<GatewayRouteLookup | null>;
   ratePolicyLookup?: (tenantId: string) => Promise<{ requests: number; windowSec: number } | null>;
   circuitBreaker?: CircuitBreaker;
+  analyticsRecorder?: (record: MetricRecord & { tenantId: string }) => Promise<void>;
 }
 
 export interface RateLimitResult {
@@ -71,6 +73,40 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   loggingPlugin(app);
   middlewarePlugin(app);
   app.register(replyFrom);
+
+  const requestStarted = new WeakMap<object, number>();
+  app.addHook("onRequest", (request, _reply, done) => {
+    requestStarted.set(request, Date.now());
+    done();
+  });
+  app.addHook("onSend", (request, reply, payload, done) => {
+    if (request.auth) {
+      const started = requestStarted.get(request) ?? Date.now();
+      const latencyMs = Math.max(0, Date.now() - started);
+      const record: MetricRecord & { tenantId: string } = {
+        tenantId: request.auth.tenantId,
+        method: request.method,
+        route: request.url.split("?")[0],
+        statusCode: reply.statusCode,
+        latencyMs
+      };
+      metrics.record(record);
+      if (dependencies.analyticsRecorder) {
+        void dependencies.analyticsRecorder(record).catch(() => undefined);
+      } else if (process.env.NODE_ENV !== "test") {
+        void database.requestLog.create({
+          data: {
+            tenantId: record.tenantId,
+            method: record.method,
+            route: record.route,
+            statusCode: record.statusCode,
+            latencyMs: record.latencyMs
+          }
+        }).catch(() => undefined);
+      }
+    }
+    done(null, payload);
+  });
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error instanceof HttpError) {
@@ -177,6 +213,13 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         database: "ready",
         redis: "ready"
       }
+    };
+  });
+
+  app.get("/metrics", async () => {
+    return {
+      success: true,
+      data: metrics.snapshot()
     };
   });
 
@@ -419,6 +462,77 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       data: { revokedAt: key.revokedAt ?? new Date() }
     });
     return { success: true, data: toSafeApiKey(revoked) };
+  });
+
+  app.get("/admin/tenants/:tenantId/analytics", {
+    preHandler: authenticateAdmin
+  }, async (request, reply) => {
+    const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
+    const query = z.object({
+      from: z.string().datetime().optional(),
+      to: z.string().datetime().optional()
+    }).parse(request.query);
+    const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
+    if (!tenant) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Tenant not found" }
+      });
+    }
+    const logs = await database.requestLog.findMany({
+      where: {
+        tenantId: tenant.id,
+        createdAt: {
+          ...(query.from ? { gte: new Date(query.from) } : {}),
+          ...(query.to ? { lte: new Date(query.to) } : {})
+        }
+      },
+      orderBy: { createdAt: "desc" }
+    });
+    const latencies = logs.map((log) => log.latencyMs).sort((a, b) => a - b);
+    const p95Index = latencies.length === 0 ? -1 : Math.ceil(latencies.length * 0.95) - 1;
+    const statusDistribution: Record<string, number> = {};
+    const methodDistribution: Record<string, number> = {};
+    const routeDistribution: Record<string, number> = {};
+    for (const log of logs) {
+      statusDistribution[String(log.statusCode)] = (statusDistribution[String(log.statusCode)] ?? 0) + 1;
+      methodDistribution[log.method] = (methodDistribution[log.method] ?? 0) + 1;
+      routeDistribution[log.route] = (routeDistribution[log.route] ?? 0) + 1;
+    }
+    return {
+      success: true,
+      data: {
+        total: logs.length,
+        successful: logs.filter((log) => log.statusCode >= 200 && log.statusCode < 400).length,
+        failed: logs.filter((log) => log.statusCode >= 400).length,
+        averageLatencyMs: latencies.length
+          ? latencies.reduce((sum, value) => sum + value, 0) / latencies.length
+          : 0,
+        p95LatencyMs: p95Index >= 0 ? latencies[p95Index] : 0,
+        statusDistribution,
+        methodDistribution,
+        routeDistribution
+      }
+    };
+  });
+
+  app.get("/admin/tenants/:tenantId/request-logs", {
+    preHandler: authenticateAdmin
+  }, async (request, reply) => {
+    const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
+    const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
+    if (!tenant) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Tenant not found" }
+      });
+    }
+    const logs = await database.requestLog.findMany({
+      where: { tenantId: tenant.id },
+      orderBy: { createdAt: "desc" },
+      take: 100
+    });
+    return { success: true, data: logs };
   });
 
   app.post("/admin/tenants/:tenantId/upstreams", {
