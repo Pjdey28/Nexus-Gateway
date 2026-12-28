@@ -1,6 +1,6 @@
 # Docker Deployment
 
-Set required credentials in `.env`, for example:
+Set required credentials in the root `.env`. The workspace Docker helper reads this file automatically; you do not need to set shell variables:
 
 ```text
 POSTGRES_PASSWORD=change-me
@@ -10,19 +10,19 @@ REDIS_PASSWORD=change-me
 Start infrastructure:
 
 ```powershell
-docker compose -f infrastructure/docker/docker-compose.yml up -d --build
-docker compose -f infrastructure/docker/docker-compose.yml ps
+.\scripts\docker.ps1 up
+.\scripts\docker.ps1 ps
 curl.exe http://localhost:3000/health
 ```
 
 Stop containers while preserving volumes:
 
 ```powershell
-docker compose -f infrastructure/docker/docker-compose.yml down
+.\scripts\docker.ps1 down
 ```
 
 Restart:
 
 ```powershell
-docker compose -f infrastructure/docker/docker-compose.yml up -d
+.\scripts\docker.ps1 restart
 ```

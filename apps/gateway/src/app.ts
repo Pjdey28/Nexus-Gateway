@@ -334,6 +334,22 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     }
   };
 
+  app.get("/admin/status", {
+    preHandler: authenticateAdmin
+  }, async () => ({
+    success: true,
+    data: { authenticated: true }
+  }));
+
+  app.get("/admin/tenants", {
+    preHandler: authenticateAdmin
+  }, async () => {
+    const tenants = await database.tenant.findMany({
+      orderBy: { createdAt: "desc" }
+    });
+    return { success: true, data: tenants };
+  });
+
   app.post("/admin/tenants", {
     preHandler: authenticateAdmin
   }, async (request, reply) => {
@@ -573,7 +589,86 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       where: { tenantId: tenant.id },
       orderBy: { createdAt: "asc" }
     });
-    return { success: true, data: upstreams };
+    const data = await Promise.all(upstreams.map(async (upstream) => {
+      const circuit = dependencies.circuitBreaker
+        ? await dependencies.circuitBreaker.allow(upstream.id)
+        : { allowed: true, state: "CLOSED" as const };
+      return {
+        ...upstream,
+        circuitState: circuit.state,
+        acceptingRequests: circuit.allowed
+      };
+    }));
+    return { success: true, data };
+  });
+
+  app.get("/admin/tenants/:tenantId/routes", {
+    preHandler: authenticateAdmin
+  }, async (request, reply) => {
+    const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
+    const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
+    if (!tenant) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Tenant not found" }
+      });
+    }
+    const routes = await database.gatewayRoute.findMany({
+      where: { tenantId: tenant.id },
+      orderBy: { createdAt: "asc" }
+    });
+    return { success: true, data: routes };
+  });
+
+  app.get("/admin/tenants/:tenantId/rate-limit", {
+    preHandler: authenticateAdmin
+  }, async (request, reply) => {
+    const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
+    const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
+    if (!tenant) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Tenant not found" }
+      });
+    }
+    const policy = await database.rateLimitPolicy.findFirst({
+      where: { tenantId: tenant.id },
+      orderBy: { createdAt: "asc" }
+    });
+    return {
+      success: true,
+      data: policy ?? { name: "default", requests: 100, windowSec: 60, source: "gateway default" }
+    };
+  });
+
+  app.put("/admin/tenants/:tenantId/rate-limit", {
+    preHandler: authenticateAdmin
+  }, async (request, reply) => {
+    const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
+    const body = z.object({
+      requests: z.number().int().positive().max(1000000),
+      windowSec: z.number().int().positive().max(86400)
+    }).parse(request.body);
+    const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
+    if (!tenant) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Tenant not found" }
+      });
+    }
+    const current = await database.rateLimitPolicy.findFirst({
+      where: { tenantId: tenant.id },
+      orderBy: { createdAt: "asc" }
+    });
+    const policy = current
+      ? await database.rateLimitPolicy.update({
+          where: { id: current.id },
+          data: body
+        })
+      : await database.rateLimitPolicy.create({
+          data: { tenantId: tenant.id, name: "default", ...body }
+        });
+    return { success: true, data: policy };
   });
 
   app.post("/admin/tenants/:tenantId/routes", {

@@ -136,6 +136,20 @@ describe("gateway HTTP integration", () => {
     await app.close();
   });
 
+  it("requires administrator authentication for the dashboard status endpoint", async () => {
+    const app = createApp();
+    const response = await app.inject({ method: "GET", url: "/admin/status" });
+    expect([401, 503]).toContain(response.statusCode);
+    await app.close();
+  });
+
+  it("requires administrator authentication for the tenant directory", async () => {
+    const app = createApp();
+    const response = await app.inject({ method: "GET", url: "/admin/tenants" });
+    expect([401, 503]).toContain(response.statusCode);
+    await app.close();
+  });
+
   it("serializes application errors as 400 responses", async () => {
     const app = createApp();
     app.get("/test/application-error", async () => {

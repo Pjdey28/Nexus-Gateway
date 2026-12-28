@@ -15,6 +15,8 @@ Send `x-api-key: <key>` to tenant endpoints.
 
 Send `x-admin-key: <administrator-key>` to administrator endpoints.
 
+- `GET /admin/status`: verifies administrator authentication.
+- `GET /admin/tenants`: lists tenants.
 - `POST /admin/tenants`
 - `GET /admin/tenants/:tenantId`
 - `POST /admin/tenants/:tenantId/api-keys`
@@ -23,6 +25,9 @@ Send `x-admin-key: <administrator-key>` to administrator endpoints.
 - `POST /admin/tenants/:tenantId/upstreams`
 - `GET /admin/tenants/:tenantId/upstreams`
 - `POST /admin/tenants/:tenantId/routes`
+- `GET /admin/tenants/:tenantId/routes`
+- `GET /admin/tenants/:tenantId/rate-limit`
+- `PUT /admin/tenants/:tenantId/rate-limit`
 
 Routes may reference multiple upstreams. Healthy targets are selected with round-robin or weighted selection. Upstream failures update a shared Redis-backed circuit-breaker state.
 
