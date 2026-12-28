@@ -9,6 +9,8 @@ import { HttpError } from "@nexus/errors";
 import { ZodError } from "zod";
 import { loggingPlugin } from "./plugins/logging.js";
 import { ERROR_CODES, HTTP_STATUS } from "@nexus/constants";
+import type { HealthResponse } from "@nexus/contracts";
+import { healthQuerySchema } from "@nexus/validators";
 
 export function createApp(): FastifyInstance {
   const app = Fastify({
@@ -80,12 +82,17 @@ export function createApp(): FastifyInstance {
     });
   });
 
-  app.get("/health", async () => {
+  app.get("/health", async (request): Promise<HealthResponse> => {
+    const query = healthQuerySchema.parse(request.query);
     return {
-      status: "healthy",
-      service: "nexus-gateway",
-      uptime: process.uptime(),
-      timestamp: new Date().toISOString()
+      success: true,
+      data: {
+        status: "healthy",
+        service: "nexus-gateway",
+        uptime: process.uptime(),
+        timestamp: new Date().toISOString(),
+        ...(query.verbose !== undefined ? { verbose: query.verbose } : {})
+      }
     };
   });
 

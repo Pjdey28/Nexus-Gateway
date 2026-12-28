@@ -12,6 +12,8 @@
     { "path": "../../packages/logger" },
     { "path": "../../packages/config" },
     { "path": "../../packages/errors" },
-    { "path": "../../packages/constants" }
+    { "path": "../../packages/constants" },
+    { "path": "../../packages/contracts" },
+    { "path": "../../packages/validators" }
   ]
 }

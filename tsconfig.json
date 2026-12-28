@@ -15,6 +15,12 @@
     },
     {
       "path": "./packages/constants"
+    },
+    {
+      "path": "./packages/contracts"
+    },
+    {
+      "path": "./packages/validators"
     }
   ]
 }
