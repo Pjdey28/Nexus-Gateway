@@ -63,6 +63,69 @@ describe("gateway HTTP integration", () => {
     await app.close();
   });
 
+  it("rejects tenant requests without an API key", async () => {
+    const app = createApp();
+    const response = await app.inject({ method: "GET", url: "/tenant/me" });
+    expect(response.statusCode).toBe(401);
+    expect(response.json().error.code).toBe("UNAUTHORIZED");
+    await app.close();
+  });
+
+  it("authenticates an API key and resolves its tenant", async () => {
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-1",
+        tenantId: "tenant-1",
+        tenant: { id: "tenant-1", slug: "tenant-a", active: true },
+        revokedAt: null,
+        expiresAt: null
+      })
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: "/tenant/me",
+      headers: { "x-api-key": "ngw_live_test" }
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().data.tenantSlug).toBe("tenant-a");
+    await app.close();
+  });
+
+  it("rejects revoked and expired API keys", async () => {
+    for (const record of [
+      {
+        id: "key-1",
+        tenantId: "tenant-1",
+        tenant: { id: "tenant-1", slug: "tenant-a", active: true },
+        revokedAt: new Date(),
+        expiresAt: null
+      },
+      {
+        id: "key-2",
+        tenantId: "tenant-1",
+        tenant: { id: "tenant-1", slug: "tenant-a", active: true },
+        revokedAt: null,
+        expiresAt: new Date("2000-01-01T00:00:00.000Z")
+      }
+    ]) {
+      const app = createApp({ apiKeyLookup: async () => record });
+      const response = await app.inject({
+        method: "GET",
+        url: "/tenant/me",
+        headers: { "x-api-key": "ngw_live_test" }
+      });
+      expect(response.statusCode).toBe(401);
+      await app.close();
+    }
+  });
+
+  it("requires administrator authentication for management routes", async () => {
+    const app = createApp();
+    const response = await app.inject({ method: "GET", url: "/admin/tenants/tenant-1" });
+    expect([401, 503]).toContain(response.statusCode);
+    await app.close();
+  });
+
   it("serializes application errors as 400 responses", async () => {
     const app = createApp();
     app.get("/test/application-error", async () => {

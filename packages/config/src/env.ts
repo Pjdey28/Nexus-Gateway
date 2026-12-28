@@ -14,6 +14,8 @@ const EnvironmentSchema = z
     REDIS_PORT: z.coerce.number().int().positive().max(65535).default(6379),
     REDIS_PASSWORD: z.string().optional(),
     REDIS_CONNECT_TIMEOUT_MS: z.coerce.number().int().positive().max(120000).default(5000),
+    ADMIN_API_KEY: z.string().trim().min(16).optional(),
+    API_KEY_PEPPER: z.string().trim().min(32).optional(),
     REDIS_TLS: z
       .enum(["true", "false"])
       .default("false")
@@ -25,6 +27,20 @@ const EnvironmentSchema = z
         code: "custom",
         path: ["DATABASE_URL"],
         message: "DATABASE_URL is required in production"
+      });
+    }
+    if (value.NODE_ENV === "production" && !value.ADMIN_API_KEY) {
+      context.addIssue({
+        code: "custom",
+        path: ["ADMIN_API_KEY"],
+        message: "ADMIN_API_KEY is required in production"
+      });
+    }
+    if (value.NODE_ENV === "production" && !value.API_KEY_PEPPER) {
+      context.addIssue({
+        code: "custom",
+        path: ["API_KEY_PEPPER"],
+        message: "API_KEY_PEPPER is required in production"
       });
     }
 
@@ -71,6 +87,8 @@ export interface Environment {
   REDIS_PORT: number;
   REDIS_PASSWORD?: string;
   REDIS_CONNECT_TIMEOUT_MS: number;
+  ADMIN_API_KEY?: string;
+  API_KEY_PEPPER?: string;
   REDIS_TLS: boolean;
 }
 

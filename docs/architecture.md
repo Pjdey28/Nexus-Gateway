@@ -13,5 +13,6 @@ Nexus Gateway is a TypeScript/Fastify API gateway organized as a pnpm workspace.
 - `packages/validators`: reusable Zod schemas.
 - `packages/database`: Prisma client and tenant repositories.
 - `packages/redis`: shared Redis connection and operational helpers.
+- `packages/auth`: cryptographic API-key generation and verification.
 
 Infrastructure is isolated under `infrastructure/`.

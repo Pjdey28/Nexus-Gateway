@@ -62,6 +62,9 @@ importers:
 
   apps/gateway:
     dependencies:
+      '@nexus/auth':
+        specifier: workspace:*
+        version: link:../../packages/auth
       '@nexus/config':
         specifier: workspace:*
         version: link:../../packages/config
@@ -96,6 +99,12 @@ importers:
       '@types/node':
         specifier: ^24.5.2
         version: 24.13.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.7(@types/node@24.13.3)(jiti@2.6.1)(tsx@4.23.1)(yaml@2.9.0)
+
+  packages/auth:
+    devDependencies:
       vitest:
         specifier: ^3.2.4
         version: 3.2.7(@types/node@24.13.3)(jiti@2.6.1)(tsx@4.23.1)(yaml@2.9.0)
