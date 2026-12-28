@@ -41,6 +41,28 @@ describe("gateway HTTP integration", () => {
     await app.close();
   });
 
+  it("reports readiness when PostgreSQL and Redis are available", async () => {
+    const app = createApp({
+      databaseCheck: async () => true,
+      redisCheck: async () => true
+    });
+    const response = await app.inject({ method: "GET", url: "/ready" });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().data).toEqual({ database: "ready", redis: "ready" });
+    await app.close();
+  });
+
+  it("returns 503 when a dependency is unavailable", async () => {
+    const app = createApp({
+      databaseCheck: async () => false,
+      redisCheck: async () => false
+    });
+    const response = await app.inject({ method: "GET", url: "/ready" });
+    expect(response.statusCode).toBe(503);
+    expect(response.json().error.code).toBe("SERVICE_UNAVAILABLE");
+    await app.close();
+  });
+
   it("serializes application errors as 400 responses", async () => {
     const app = createApp();
     app.get("/test/application-error", async () => {

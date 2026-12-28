@@ -21,6 +21,12 @@
     },
     {
       "path": "./packages/validators"
+    },
+    {
+      "path": "./packages/redis"
+    },
+    {
+      "path": "./packages/database"
     }
   ]
 }

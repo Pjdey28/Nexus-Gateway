@@ -11,6 +11,7 @@
 | `REDIS_PORT` | `6379` | Redis port |
 | `REDIS_PASSWORD` | empty | Optional Redis password |
 | `REDIS_TLS` | `false` | Enable Redis TLS |
+| `REDIS_CONNECT_TIMEOUT_MS` | `5000` | Redis connection timeout |
 | `POSTGRES_DB` | `nexus_gateway` | Docker PostgreSQL database |
 | `POSTGRES_USER` | `nexus` | Docker PostgreSQL user |
 | `POSTGRES_PASSWORD` | required for Compose | Docker PostgreSQL password |

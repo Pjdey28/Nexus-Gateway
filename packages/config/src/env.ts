@@ -13,6 +13,7 @@ const EnvironmentSchema = z
     REDIS_HOST: z.string().trim().min(1).default("127.0.0.1"),
     REDIS_PORT: z.coerce.number().int().positive().max(65535).default(6379),
     REDIS_PASSWORD: z.string().optional(),
+    REDIS_CONNECT_TIMEOUT_MS: z.coerce.number().int().positive().max(120000).default(5000),
     REDIS_TLS: z
       .enum(["true", "false"])
       .default("false")
@@ -69,6 +70,7 @@ export interface Environment {
   REDIS_HOST: string;
   REDIS_PORT: number;
   REDIS_PASSWORD?: string;
+  REDIS_CONNECT_TIMEOUT_MS: number;
   REDIS_TLS: boolean;
 }
 

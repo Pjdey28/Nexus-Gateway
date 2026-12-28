@@ -1,0 +1,110 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Tenant {
+  id        String   @id @default(cuid())
+  name      String
+  slug      String   @unique
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  apiKeys       ApiKey[]
+  routes        GatewayRoute[]
+  upstreams     UpstreamService[]
+  ratePolicies  RateLimitPolicy[]
+  requestLogs   RequestLog[]
+}
+
+model ApiKey {
+  id         String    @id @default(cuid())
+  tenantId   String
+  name       String?
+  keyHash    String    @unique
+  prefix     String
+  metadata   Json?
+  revokedAt  DateTime?
+  expiresAt  DateTime?
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId])
+  @@index([expiresAt])
+  @@index([revokedAt])
+}
+
+model GatewayRoute {
+  id          String   @id @default(cuid())
+  tenantId    String
+  name        String
+  publicPath  String
+  methods     String[]
+  upstreamId  String?
+  active      Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  upstream UpstreamService? @relation(fields: [upstreamId], references: [id], onDelete: SetNull)
+
+  @@unique([tenantId, publicPath])
+  @@index([tenantId, active])
+}
+
+model UpstreamService {
+  id            String   @id @default(cuid())
+  tenantId      String
+  name          String
+  baseUrl       String
+  timeoutMs     Int      @default(10000)
+  healthy       Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  routes GatewayRoute[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId, healthy])
+}
+
+model RateLimitPolicy {
+  id        String   @id @default(cuid())
+  tenantId  String
+  name      String
+  requests  Int
+  windowSec Int
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+}
+
+model RequestLog {
+  id         String   @id @default(cuid())
+  tenantId   String
+  method     String
+  route      String
+  statusCode Int
+  latencyMs  Int
+  upstreamId String?
+  createdAt  DateTime @default(now())
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, createdAt])
+  @@index([statusCode])
+  @@index([route])
+}
