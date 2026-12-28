@@ -12,10 +12,14 @@
 | `REDIS_PASSWORD` | empty | Optional Redis password |
 | `REDIS_TLS` | `false` | Enable Redis TLS |
 | `REDIS_CONNECT_TIMEOUT_MS` | `5000` | Redis connection timeout |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | unset | Optional OTLP/HTTP collector base URL; traces are sent to its `/v1/traces` endpoint |
+| `OTEL_SERVICE_NAME` | `nexus-gateway` | Service name attached to exported traces |
 | `ADMIN_API_KEY` | required in production | Administrator management credential |
 | `API_KEY_PEPPER` | required in production | HMAC pepper for stored API-key hashes |
 | `POSTGRES_DB` | `nexus_gateway` | Docker PostgreSQL database |
 | `POSTGRES_USER` | `nexus` | Docker PostgreSQL user |
 | `POSTGRES_PASSWORD` | required for Compose | Docker PostgreSQL password |
+| `GRAFANA_ADMIN_USER` | `admin` | Local observability Grafana login |
+| `GRAFANA_ADMIN_PASSWORD` | `local-only-change-me` | Local observability Grafana password; change before exposing Grafana beyond localhost |
 
 `DATABASE_URL` is required in production. Do not commit `.env` or production secrets.

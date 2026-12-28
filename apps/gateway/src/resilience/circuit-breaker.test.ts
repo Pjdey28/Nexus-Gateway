@@ -42,4 +42,21 @@ describe("CircuitBreaker", () => {
       state: "CLOSED"
     });
   });
+
+  it("reports actual circuit state transitions", async () => {
+    const transitions: string[] = [];
+    const breaker = new CircuitBreaker(
+      memoryStorage(),
+      1,
+      1,
+      (from, to) => transitions.push(`${from}:${to}`)
+    );
+
+    await breaker.recordFailure("upstream-a");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    await breaker.allow("upstream-a");
+    await breaker.recordSuccess("upstream-a");
+
+    expect(transitions).toEqual(["CLOSED:OPEN", "OPEN:HALF_OPEN", "HALF_OPEN:CLOSED"]);
+  });
 });

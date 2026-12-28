@@ -17,6 +17,7 @@
     "docker:config": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/docker.ps1 config",
     "docker:build": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/docker.ps1 build",
     "docker:up": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/docker.ps1 up",
+    "docker:observability": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/docker.ps1 observability",
     "docker:down": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/docker.ps1 down",
     "docker:ps": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/docker.ps1 ps",
     "docker:logs": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/docker.ps1 logs",

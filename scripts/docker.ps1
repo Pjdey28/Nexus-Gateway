@@ -1,5 +1,5 @@
 param(
-  [ValidateSet("config", "build", "up", "down", "ps", "logs", "restart")]
+  [ValidateSet("config", "build", "up", "observability", "down", "ps", "logs", "restart")]
   [string]$Action = "up"
 )
 
@@ -24,6 +24,7 @@ switch ($Action) {
   "config" { & docker @($composeArgs + @("config", "--quiet")) }
   "build" { & docker @($composeArgs + @("build")) }
   "up" { & docker @($composeArgs + @("up", "-d", "--build")) }
+  "observability" { & docker @($composeArgs + @("--profile", "observability", "up", "-d", "--build")) }
   "down" { & docker @($composeArgs + @("down")) }
   "ps" { & docker @($composeArgs + @("ps")) }
   "logs" { & docker @($composeArgs + @("logs", "--tail=100")) }

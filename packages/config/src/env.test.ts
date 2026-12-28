@@ -28,4 +28,13 @@ describe("parseEnvironment", () => {
   it("parses Redis TLS as a boolean", () => {
     expect(parseEnvironment({ REDIS_TLS: "true" }).REDIS_TLS).toBe(true);
   });
+
+  it("accepts an OTLP endpoint and service name", () => {
+    const config = parseEnvironment({
+      OTEL_EXPORTER_OTLP_ENDPOINT: "http://localhost:4318",
+      OTEL_SERVICE_NAME: "nexus-gateway-test"
+    });
+    expect(config.OTEL_EXPORTER_OTLP_ENDPOINT).toBe("http://localhost:4318");
+    expect(config.OTEL_SERVICE_NAME).toBe("nexus-gateway-test");
+  });
 });

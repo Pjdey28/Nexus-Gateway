@@ -33,6 +33,21 @@ describe("gateway HTTP integration", () => {
     await app.close();
   });
 
+  it("exposes Prometheus metrics in the standard scrape format", async () => {
+    const app = createApp({ metricsBearerToken: "test-metrics-token" });
+    const unauthorized = await app.inject({ method: "GET", url: "/metrics/prometheus" });
+    expect(unauthorized.statusCode).toBe(401);
+    const response = await app.inject({
+      method: "GET",
+      url: "/metrics/prometheus",
+      headers: { authorization: "Bearer test-metrics-token" }
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers["content-type"]).toContain("text/plain");
+    expect(response.body).toContain("nexus_gateway_http_requests_total");
+    await app.close();
+  });
+
   it("returns 400 for an invalid verbose query", async () => {
     const app = createApp();
     const response = await app.inject({ method: "GET", url: "/health?verbose=abc" });

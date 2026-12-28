@@ -13,6 +13,8 @@ import { selectRoundRobin, selectWeighted, type LoadBalancingTarget } from "./re
 import { metrics, type MetricRecord } from "@nexus/metrics";
 import { loggingPlugin } from "./plugins/logging.js";
 import { middlewarePlugin } from "./plugins/middleware.js";
+import { tracingPlugin } from "./plugins/tracing.js";
+import { injectTraceHeaders } from "@nexus/tracing";
 import { ERROR_CODES, HTTP_STATUS } from "@nexus/constants";
 import type { HealthResponse } from "@nexus/contracts";
 import { healthQuerySchema } from "@nexus/validators";
@@ -29,6 +31,7 @@ export interface AppDependencies {
   ratePolicyLookup?: (tenantId: string) => Promise<{ requests: number; windowSec: number } | null>;
   circuitBreaker?: CircuitBreaker;
   analyticsRecorder?: (record: MetricRecord & { tenantId: string }) => Promise<void>;
+  metricsBearerToken?: string;
 }
 
 export interface RateLimitResult {
@@ -70,42 +73,89 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     loggerInstance: logger as FastifyBaseLogger
   });
 
+  tracingPlugin(app);
   loggingPlugin(app);
   middlewarePlugin(app);
   app.register(replyFrom);
 
+  const metricsBearerToken = dependencies.metricsBearerToken ?? env.ADMIN_API_KEY;
+  const authenticateMetrics = async (
+    request: import("fastify").FastifyRequest,
+    reply: import("fastify").FastifyReply
+  ): Promise<void> => {
+    if (env.NODE_ENV !== "production" && !dependencies.metricsBearerToken) {
+      return;
+    }
+    if (!metricsBearerToken) {
+      return reply.status(503).send({
+        success: false,
+        error: { code: "SERVICE_UNAVAILABLE", message: "Metrics authentication is not configured" }
+      });
+    }
+
+    const header = request.headers.authorization;
+    const authorization = Array.isArray(header) ? header[0] : header;
+    const supplied = authorization?.startsWith("Bearer ")
+      ? authorization.slice("Bearer ".length)
+      : "";
+    const suppliedBuffer = Buffer.from(supplied);
+    const expectedBuffer = Buffer.from(metricsBearerToken);
+    if (
+      suppliedBuffer.length !== expectedBuffer.length ||
+      !timingSafeEqual(suppliedBuffer, expectedBuffer)
+    ) {
+      return reply.status(401).send({
+        success: false,
+        error: { code: "UNAUTHORIZED", message: "Invalid metrics credentials" }
+      });
+    }
+  };
+
   const requestStarted = new WeakMap<object, number>();
   app.addHook("onRequest", (request, _reply, done) => {
     requestStarted.set(request, Date.now());
+    metrics.requestStarted();
     done();
   });
   app.addHook("onSend", (request, reply, payload, done) => {
+    const started = requestStarted.get(request) ?? Date.now();
+    const latencyMs = Math.max(0, Date.now() - started);
+    const record: MetricRecord & { tenantId?: string } = {
+      ...(request.auth ? { tenantId: request.auth.tenantId } : {}),
+      method: request.method,
+      route: request.routeOptions.url ?? "unmatched",
+      statusCode: reply.statusCode,
+      latencyMs
+    };
+    metrics.record(record);
+
     if (request.auth) {
-      const started = requestStarted.get(request) ?? Date.now();
-      const latencyMs = Math.max(0, Date.now() - started);
-      const record: MetricRecord & { tenantId: string } = {
+      const analyticsRecord: MetricRecord & { tenantId: string } = {
         tenantId: request.auth.tenantId,
         method: request.method,
-        route: request.url.split("?")[0],
+        route: request.routeOptions.url ?? "unmatched",
         statusCode: reply.statusCode,
         latencyMs
       };
-      metrics.record(record);
       if (dependencies.analyticsRecorder) {
-        void dependencies.analyticsRecorder(record).catch(() => undefined);
+        void dependencies.analyticsRecorder(analyticsRecord).catch(() => undefined);
       } else if (process.env.NODE_ENV !== "test") {
         void database.requestLog.create({
           data: {
-            tenantId: record.tenantId,
-            method: record.method,
-            route: record.route,
-            statusCode: record.statusCode,
-            latencyMs: record.latencyMs
+            tenantId: analyticsRecord.tenantId,
+            method: analyticsRecord.method,
+            route: analyticsRecord.route,
+            statusCode: analyticsRecord.statusCode,
+            latencyMs: analyticsRecord.latencyMs
           }
         }).catch(() => undefined);
       }
     }
     done(null, payload);
+  });
+  app.addHook("onResponse", (_request, _reply, done) => {
+    metrics.requestFinished();
+    done();
   });
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
@@ -192,6 +242,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     const redisReady = dependencies.redisCheck
       ? await dependencies.redisCheck()
       : true;
+    metrics.setDependencyHealth("postgres", databaseReady);
+    metrics.setDependencyHealth("redis", redisReady);
 
     if (!databaseReady || !redisReady) {
       return reply.status(503).send({
@@ -221,6 +273,13 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       success: true,
       data: metrics.snapshot()
     };
+  });
+
+  app.get("/metrics/prometheus", {
+    preHandler: authenticateMetrics
+  }, async (_request, reply) => {
+    reply.type(metrics.prometheusContentType);
+    return metrics.prometheusMetrics();
   });
 
   const pepper = env.API_KEY_PEPPER ?? developmentPepper;
@@ -874,6 +933,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     target.pathname = `${target.pathname.replace(/\/$/, "")}${incoming.pathname}`;
     target.search = incoming.search;
 
+    const upstreamStarted = Date.now();
     return reply.from(target.toString(), {
       rewriteRequestHeaders: (_originalRequest, headers) => {
         const safe = { ...headers };
@@ -886,12 +946,31 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         delete safe.te;
         delete safe.trailer;
         delete safe.upgrade;
-        return safe;
+        return injectTraceHeaders(safe);
       },
       timeout: selected.timeoutMs,
-      onError: (response, error) => {
+      onResponse: (_originalRequest, upstreamReply, response) => {
+        const failed = response.statusCode >= 500;
+        metrics.recordUpstreamResponse(Date.now() - upstreamStarted, failed);
         if (dependencies.circuitBreaker) {
-          void dependencies.circuitBreaker.recordFailure(selected.id);
+          if (failed) {
+            void dependencies.circuitBreaker.recordFailure(selected.id).catch((error: unknown) => {
+              logger.error({ err: error }, "Failed to record upstream circuit failure");
+            });
+          } else {
+            void dependencies.circuitBreaker.recordSuccess(selected.id).catch((error: unknown) => {
+              logger.error({ err: error }, "Failed to record upstream circuit success");
+            });
+          }
+        }
+        upstreamReply.send(response.stream);
+      },
+      onError: (response, error) => {
+        metrics.recordUpstreamResponse(Date.now() - upstreamStarted, true);
+        if (dependencies.circuitBreaker) {
+          void dependencies.circuitBreaker.recordFailure(selected.id).catch((failure: unknown) => {
+            logger.error({ err: failure }, "Failed to record upstream circuit failure");
+          });
         }
         response.status(502).send({
           success: false,
@@ -900,8 +979,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
             message: "Upstream request failed",
             details: {
               reason:
-                typeof error === "object" && error && "code" in error
-                  ? String(error.code)
+                typeof error.error === "object" && error.error && "code" in error.error
+                  ? String(error.error.code)
                   : "UPSTREAM_UNAVAILABLE"
             }
           }

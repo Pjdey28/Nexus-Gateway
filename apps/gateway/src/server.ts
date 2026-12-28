@@ -3,8 +3,11 @@ import { env } from "@nexus/config";
 import { RedisClient } from "@nexus/redis";
 import { disconnectDatabase } from "@nexus/database";
 import { CircuitBreaker } from "./resilience/circuit-breaker.js";
+import { metrics } from "@nexus/metrics";
+import { startTracing, stopTracing } from "@nexus/tracing";
 
 export async function startServer(): Promise<void> {
+  await startTracing(env.OTEL_EXPORTER_OTLP_ENDPOINT, env.OTEL_SERVICE_NAME);
   const redis = new RedisClient({
     host: env.REDIS_HOST,
     port: env.REDIS_PORT,
@@ -25,7 +28,12 @@ export async function startServer(): Promise<void> {
     redisCheck: () => redis.healthCheck(),
     redisConsume: (key, limit, windowSeconds) =>
       redis.consumeRateLimit(key, limit, windowSeconds),
-    circuitBreaker: new CircuitBreaker(redis)
+    circuitBreaker: new CircuitBreaker(
+      redis,
+      5,
+      30000,
+      (from, to) => metrics.recordCircuitTransition(from, to)
+    )
   });
 
   try {
@@ -41,6 +49,7 @@ export async function startServer(): Promise<void> {
     app.log.error(error);
     await redis.disconnect();
     await disconnectDatabase();
+    await stopTracing();
     process.exit(1);
   }
 
@@ -49,6 +58,7 @@ export async function startServer(): Promise<void> {
     await app.close();
     await redis.disconnect();
     await disconnectDatabase();
+    await stopTracing();
   };
 
   process.once("SIGTERM", () => {

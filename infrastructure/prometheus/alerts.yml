@@ -1,0 +1,56 @@
+groups:
+  - name: nexus-gateway
+    rules:
+      - alert: NexusGatewayUnavailable
+        expr: up{job="nexus-gateway"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: Nexus Gateway metrics endpoint is unavailable
+          description: Prometheus has failed to scrape the gateway for at least one minute.
+
+      - alert: NexusGatewayHighErrorRate
+        expr: |
+          (
+            sum(rate(nexus_gateway_http_requests_total{status_code=~"5.."}[5m]))
+            /
+            clamp_min(sum(rate(nexus_gateway_http_requests_total[5m])), 0.001)
+          ) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Gateway server error rate exceeds 5%
+          description: More than 5% of gateway requests have returned 5xx responses for five minutes.
+
+      - alert: NexusGatewayHighP95Latency
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (le) (rate(nexus_gateway_http_request_duration_seconds_bucket[5m]))
+          ) > 0.75
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Gateway p95 latency exceeds 750 ms
+          description: The five-minute p95 gateway request latency has remained above 750 ms for ten minutes.
+
+      - alert: NexusGatewayDependencyUnavailable
+        expr: nexus_gateway_dependency_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: A gateway dependency is unavailable
+          description: "Dependency {{ $labels.dependency }} has failed readiness checks for one minute."
+
+      - alert: NexusGatewayUpstreamFailures
+        expr: increase(nexus_gateway_upstream_failures_total[5m]) > 5
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Gateway has repeated upstream failures
+          description: More than five upstream requests have failed in the last five minutes.

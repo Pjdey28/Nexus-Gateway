@@ -26,3 +26,5 @@ Restart:
 ```powershell
 .\scripts\docker.ps1 restart
 ```
+
+Start the optional local metrics, dashboards, and tracing stack with `pnpm docker:observability`. See [observability.md](./observability.md) for credentials, endpoints, and OTLP configuration.
