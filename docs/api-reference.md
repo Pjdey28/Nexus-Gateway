@@ -24,4 +24,6 @@ Send `x-admin-key: <administrator-key>` to administrator endpoints.
 - `GET /admin/tenants/:tenantId/upstreams`
 - `POST /admin/tenants/:tenantId/routes`
 
+Routes may reference multiple upstreams. Healthy targets are selected with round-robin or weighted selection. Upstream failures update a shared Redis-backed circuit-breaker state.
+
 API-key creation returns the complete secret once. Subsequent list and detail responses omit key hashes and never return the original secret.

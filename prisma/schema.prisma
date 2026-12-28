@@ -49,6 +49,7 @@ model GatewayRoute {
   publicPath  String
   methods     String[]
   upstreamId  String?
+  upstreamIds String[] @default([])
   active      Boolean  @default(true)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -66,6 +67,7 @@ model UpstreamService {
   name          String
   baseUrl       String
   timeoutMs     Int      @default(10000)
+  weight        Int      @default(1)
   healthy       Boolean  @default(true)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt

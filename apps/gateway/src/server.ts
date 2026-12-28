@@ -2,6 +2,7 @@ import { createApp } from "./app.js";
 import { env } from "@nexus/config";
 import { RedisClient } from "@nexus/redis";
 import { disconnectDatabase } from "@nexus/database";
+import { CircuitBreaker } from "./resilience/circuit-breaker.js";
 
 export async function startServer(): Promise<void> {
   const redis = new RedisClient({
@@ -23,7 +24,8 @@ export async function startServer(): Promise<void> {
   const app = createApp({
     redisCheck: () => redis.healthCheck(),
     redisConsume: (key, limit, windowSeconds) =>
-      redis.consumeRateLimit(key, limit, windowSeconds)
+      redis.consumeRateLimit(key, limit, windowSeconds),
+    circuitBreaker: new CircuitBreaker(redis)
   });
 
   try {

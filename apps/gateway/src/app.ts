@@ -8,6 +8,8 @@ import { env } from "@nexus/config";
 import { HttpError } from "@nexus/errors";
 import { z, ZodError } from "zod";
 import replyFrom from "@fastify/reply-from";
+import { CircuitBreaker } from "./resilience/circuit-breaker.js";
+import { selectRoundRobin, selectWeighted, type LoadBalancingTarget } from "./resilience/load-balancer.js";
 import { loggingPlugin } from "./plugins/logging.js";
 import { middlewarePlugin } from "./plugins/middleware.js";
 import { ERROR_CODES, HTTP_STATUS } from "@nexus/constants";
@@ -24,6 +26,7 @@ export interface AppDependencies {
   redisConsume?: (key: string, limit: number, windowSeconds: number) => Promise<RateLimitResult>;
   routeLookup?: (tenantId: string, publicPath: string) => Promise<GatewayRouteLookup | null>;
   ratePolicyLookup?: (tenantId: string) => Promise<{ requests: number; windowSec: number } | null>;
+  circuitBreaker?: CircuitBreaker;
 }
 
 export interface RateLimitResult {
@@ -36,7 +39,8 @@ export interface RateLimitResult {
 export interface GatewayRouteLookup {
   publicPath: string;
   methods: string[];
-  upstream: { baseUrl: string; timeoutMs: number; healthy: boolean } | null;
+  upstream: { id?: string; baseUrl: string; timeoutMs: number; healthy: boolean; weight?: number } | null;
+  upstreams?: LoadBalancingTarget[];
 }
 
 export interface ApiKeyLookup {
@@ -424,7 +428,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     const body = z.object({
       name: z.string().trim().min(1).max(200),
       baseUrl: z.string().url(),
-      timeoutMs: z.number().int().positive().max(120000).default(10000)
+      timeoutMs: z.number().int().positive().max(120000).default(10000),
+      weight: z.number().int().positive().max(100).default(1)
     }).parse(request.body);
     const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
     if (!tenant) {
@@ -465,7 +470,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       name: z.string().trim().min(1).max(200),
       publicPath: z.string().trim().startsWith("/"),
       methods: z.array(z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])).min(1),
-      upstreamId: z.string().min(1)
+      upstreamId: z.string().min(1).optional(),
+      upstreamIds: z.array(z.string().min(1)).optional()
     }).parse(request.body);
     const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
     if (!tenant) {
@@ -474,17 +480,31 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         error: { code: "NOT_FOUND", message: "Tenant not found" }
       });
     }
-    const upstream = await database.upstreamService.findFirst({
-      where: { id: body.upstreamId, tenantId: tenant.id }
-    });
-    if (!upstream) {
+    const upstreamIds = body.upstreamIds?.length
+      ? body.upstreamIds
+      : body.upstreamId
+        ? [body.upstreamId]
+        : [];
+    const upstreams = upstreamIds.length
+      ? await database.upstreamService.findMany({
+          where: { tenantId: tenant.id, id: { in: upstreamIds } }
+        })
+      : [];
+    if (upstreams.length !== upstreamIds.length) {
       return reply.status(404).send({
         success: false,
         error: { code: "NOT_FOUND", message: "Upstream not found" }
       });
     }
     const route = await database.gatewayRoute.create({
-      data: { tenantId: tenant.id, ...body }
+      data: {
+        tenantId: tenant.id,
+        name: body.name,
+        publicPath: body.publicPath,
+        methods: body.methods,
+        upstreamId: upstreamIds[0],
+        upstreamIds
+      }
     });
     return reply.status(201).send({ success: true, data: route });
   });
@@ -560,7 +580,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     let route: {
       publicPath: string;
       methods: string[];
-      upstream: { baseUrl: string; timeoutMs: number; healthy: boolean } | null;
+      upstream: { id?: string; baseUrl: string; timeoutMs: number; healthy: boolean; weight?: number } | null;
+      upstreams?: LoadBalancingTarget[];
     } | null = null;
     try {
       const publicPath = request.url.split("?")[0];
@@ -584,14 +605,62 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         error: { code: "NOT_FOUND", message: "Gateway route not found" }
       });
     }
-    if (!route.upstream || !route.upstream.healthy) {
+    let candidates: LoadBalancingTarget[] = route.upstreams ?? [];
+    if (candidates.length === 0 && route.upstream) {
+      candidates = [{
+        id: route.upstream.id ?? route.upstream.baseUrl,
+        baseUrl: route.upstream.baseUrl,
+        timeoutMs: route.upstream.timeoutMs,
+        healthy: route.upstream.healthy,
+        weight: route.upstream.weight ?? 1
+      }];
+    }
+
+    if (candidates.length === 0) {
+      candidates = route.upstream
+        ? [{
+            id: route.upstream.id ?? route.upstream.baseUrl,
+            baseUrl: route.upstream.baseUrl,
+            timeoutMs: route.upstream.timeoutMs,
+            healthy: route.upstream.healthy,
+            weight: route.upstream.weight ?? 1
+          }]
+        : [];
+    }
+
+    const available: LoadBalancingTarget[] = [];
+    for (const candidate of candidates) {
+      if (!candidate.healthy) {
+        continue;
+      }
+      if (!dependencies.circuitBreaker) {
+        available.push(candidate);
+        continue;
+      }
+      const circuit = await dependencies.circuitBreaker.allow(candidate.id);
+      if (circuit.allowed) {
+        available.push(candidate);
+      }
+    }
+
+    if (available.length === 0) {
+      return reply.status(503).send({
+        success: false,
+        error: { code: "SERVICE_UNAVAILABLE", message: "No healthy upstream available" }
+      });
+    }
+    const selected =
+      available.some((candidate) => (candidate.weight ?? 1) > 1)
+        ? selectWeighted(available)
+        : selectRoundRobin(request.auth.tenantId + ":" + route.publicPath, available);
+    if (!selected) {
       return reply.status(503).send({
         success: false,
         error: { code: "SERVICE_UNAVAILABLE", message: "No healthy upstream available" }
       });
     }
 
-    const target = new URL(route.upstream.baseUrl);
+    const target = new URL(selected.baseUrl);
     const incoming = new URL(request.url, "http://gateway.invalid");
     target.pathname = `${target.pathname.replace(/\/$/, "")}${incoming.pathname}`;
     target.search = incoming.search;
@@ -610,8 +679,11 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         delete safe.upgrade;
         return safe;
       },
-      timeout: route.upstream.timeoutMs,
+      timeout: selected.timeoutMs,
       onError: (response, error) => {
+        if (dependencies.circuitBreaker) {
+          void dependencies.circuitBreaker.recordFailure(selected.id);
+        }
         response.status(502).send({
           success: false,
           error: {
