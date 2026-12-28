@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   CircleHelp,
+  ClipboardList,
   Clock3,
   Copy,
   Gauge,
@@ -20,6 +21,7 @@ import {
   Plus,
   RefreshCw,
   Route as RouteIcon,
+  Search,
   Server,
   Shield,
   ShieldCheck,
@@ -30,7 +32,7 @@ import {
 import { gatewayApiUrl } from "./dashboard.js";
 import "./styles.css";
 
-type Page = "overview" | "tenants" | "keys" | "routing" | "analytics" | "guardrails";
+type Page = "overview" | "tenants" | "keys" | "routing" | "analytics" | "guardrails" | "audit";
 type Tone = "good" | "warning" | "bad" | "neutral";
 type Notice = { tone: Tone; title: string; detail?: string };
 
@@ -126,6 +128,22 @@ interface RateLimitPolicy {
   source?: string;
 }
 
+interface AuditLogRecord {
+  id: string;
+  actor: string;
+  action: string;
+  targetType: string;
+  targetId: string | null;
+  tenantId: string | null;
+  requestId: string | null;
+  createdAt: string;
+}
+
+interface AuditLogPage {
+  items: AuditLogRecord[];
+  nextCursor: string | null;
+}
+
 interface ApiEnvelope<T> {
   success: boolean;
   data: T;
@@ -139,6 +157,7 @@ const navigation: { id: Page; label: string; icon: typeof LayoutDashboard }[] = 
   { id: "routing", label: "Routing", icon: RouteIcon },
   { id: "analytics", label: "Analytics", icon: BarChart3 },
   { id: "guardrails", label: "Limits & resilience", icon: Shield },
+  { id: "audit", label: "Audit log", icon: ClipboardList },
 ];
 
 const pageCopy: Record<Page, { eyebrow: string; title: string; description: string }> = {
@@ -176,7 +195,14 @@ const pageCopy: Record<Page, { eyebrow: string; title: string; description: stri
     description:
       "Set a tenant request budget and see the circuit-breaker posture of each upstream.",
   },
+  audit: {
+    eyebrow: "Security",
+    title: "Administrator audit log",
+    description: "Review recent management changes and trace them back to their request context.",
+  },
 };
+
+const gatewayEndpoint = import.meta.env.VITE_API_URL?.trim() || "Vite /api proxy";
 
 function storedTenants(): Tenant[] {
   try {
@@ -253,6 +279,10 @@ function App() {
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
   const [logs, setLogs] = useState<RequestLog[]>([]);
   const [rateLimit, setRateLimit] = useState<RateLimitPolicy | null>(null);
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [auditNextCursor, setAuditNextCursor] = useState<string | null>(null);
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditError, setAuditError] = useState("");
   const [newKey, setNewKey] = useState<NewApiKey | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -324,6 +354,32 @@ function App() {
     },
     [activeTenantId, adminKey, loadTenant],
   );
+
+  const loadAuditLogs = useCallback(
+    async (cursor?: string) => {
+      if (!adminKey) return;
+      setAuditLoading(true);
+      setAuditError("");
+      const query = new URLSearchParams({ limit: "50" });
+      if (cursor) query.set("cursor", cursor);
+      try {
+        const result = await request<AuditLogPage>(`/admin/audit-logs?${query}`, adminKey);
+        setAuditLogs((current) => (cursor ? [...current, ...result.items] : result.items));
+        setAuditNextCursor(result.nextCursor);
+      } catch (error) {
+        setAuditError(error instanceof Error ? error.message : "The audit log request failed.");
+      } finally {
+        setAuditLoading(false);
+      }
+    },
+    [adminKey],
+  );
+
+  useEffect(() => {
+    if (connected && page === "audit") {
+      void loadAuditLogs();
+    }
+  }, [connected, loadAuditLogs, page]);
 
   useEffect(() => {
     if (connected && activeTenantId) {
@@ -575,6 +631,9 @@ function App() {
     setAnalytics(null);
     setLogs([]);
     setRateLimit(null);
+    setAuditLogs([]);
+    setAuditNextCursor(null);
+    setAuditError("");
     setNotice({
       tone: "neutral",
       title: "Disconnected",
@@ -582,7 +641,7 @@ function App() {
     });
   }
 
-  const tenantName = selectedTenant?.name ?? "Select a tenant";
+  const tenantName = selectedTenant?.name ?? (page === "audit" ? "All tenants" : "Select a tenant");
 
   return (
     <div className="app-shell">
@@ -644,7 +703,7 @@ function App() {
             </div>
             <div>
               <strong>{connected ? "Gateway connected" : "Not connected"}</strong>
-              <span>{connected ? "Local · 127.0.0.1:3000" : "Connect an administrator key"}</span>
+              <span>{connected ? gatewayEndpoint : "Connect an administrator key"}</span>
             </div>
           </div>
           <div className="sidebar-footer">
@@ -849,6 +908,18 @@ function App() {
                   onGoTenants={() => setPage("tenants")}
                 />
               )}
+              {page === "audit" && (
+                <AuditPage
+                  logs={auditLogs}
+                  nextCursor={auditNextCursor}
+                  loading={auditLoading}
+                  error={auditError}
+                  onRefresh={() => void loadAuditLogs()}
+                  onLoadMore={() => {
+                    if (auditNextCursor) void loadAuditLogs(auditNextCursor);
+                  }}
+                />
+              )}
             </>
           )}
           <footer className="content-footer">
@@ -935,9 +1006,9 @@ function ConnectionPanel({
         </p>
         <div className="connect-aside-meta">
           <span>
-            <span className="system-dot system-dot-muted" /> Gateway endpoint
+            <span className="system-dot system-dot-muted" /> Gateway API base
           </span>
-          <code>127.0.0.1:3000</code>
+          <code>{gatewayEndpoint}</code>
         </div>
       </div>
     </section>
@@ -1954,6 +2025,142 @@ function AnalyticsPage({
         )}
       </Panel>
     </>
+  );
+}
+
+function AuditPage({
+  logs,
+  nextCursor,
+  loading,
+  error,
+  onRefresh,
+  onLoadMore,
+}: {
+  logs: AuditLogRecord[];
+  nextCursor: string | null;
+  loading: boolean;
+  error: string;
+  onRefresh: () => void;
+  onLoadMore: () => void;
+}) {
+  const [filter, setFilter] = useState("");
+  const searchTerm = filter.trim().toLowerCase();
+  const filteredLogs = logs.filter((log) =>
+    [
+      log.action,
+      log.actor,
+      log.targetType,
+      log.targetId ?? "",
+      log.tenantId ?? "",
+      log.requestId ?? "",
+    ]
+      .join(" ")
+      .toLowerCase()
+      .includes(searchTerm),
+  );
+
+  return (
+    <Panel
+      title="Administrator activity"
+      subtitle={`Most recent ${logs.length} events · newest first`}
+      action={
+        <button
+          className="button button-outline button-small"
+          onClick={onRefresh}
+          disabled={loading}
+        >
+          <RefreshCw size={13} className={loading ? "spin" : ""} />
+          Refresh
+        </button>
+      }
+    >
+      <div className="audit-toolbar">
+        <label className="audit-search">
+          <Search size={15} aria-hidden="true" />
+          <input
+            type="search"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            placeholder="Filter action, target, or request ID"
+            aria-label="Filter audit log"
+          />
+        </label>
+        <span>{filteredLogs.length} shown</span>
+      </div>
+
+      {error && (
+        <div className="notice notice-bad audit-error" role="alert">
+          <AlertTriangle size={15} />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {loading && !logs.length ? (
+        <div className="audit-loading" role="status">
+          <LoaderCircle size={16} className="spin" /> Loading administrator activity…
+        </div>
+      ) : filteredLogs.length ? (
+        <div className="table-wrap">
+          <table className="data-table audit-table">
+            <thead>
+              <tr>
+                <th>Action</th>
+                <th>Target</th>
+                <th>Tenant</th>
+                <th>Request ID</th>
+                <th>Time</th>
+              </tr>
+            </thead>
+            <tbody>
+              {filteredLogs.map((log) => (
+                <tr key={log.id}>
+                  <td>
+                    <span className="audit-action">{log.action}</span>
+                    <div className="table-secondary">{log.actor}</div>
+                  </td>
+                  <td>
+                    <span className="table-primary">{log.targetType}</span>
+                    <div className="table-secondary">{log.targetId ?? "Global action"}</div>
+                  </td>
+                  <td>
+                    {log.tenantId ? (
+                      <code className="audit-id">{log.tenantId}</code>
+                    ) : (
+                      "All tenants"
+                    )}
+                  </td>
+                  <td>{log.requestId ? <code className="audit-id">{log.requestId}</code> : "—"}</td>
+                  <td>{dateLabel(log.createdAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <EmptyState
+          icon={ClipboardList}
+          title={logs.length ? "No matching events" : "No administrator events yet"}
+          detail={
+            logs.length
+              ? "Try a different search term."
+              : "Successful tenant, key, route, upstream, and limit changes will appear here."
+          }
+        />
+      )}
+
+      {nextCursor && (
+        <div className="audit-pagination">
+          <button
+            className="button button-outline button-small"
+            onClick={onLoadMore}
+            disabled={loading}
+          >
+            {loading ? <LoaderCircle size={13} className="spin" /> : null}
+            Load older events
+          </button>
+        </div>
+      )}
+    </Panel>
   );
 }
 

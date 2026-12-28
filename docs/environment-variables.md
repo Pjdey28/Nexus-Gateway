@@ -25,6 +25,6 @@
 
 `CORS_ORIGINS` accepts exact origins such as `https://console.example.com,http://localhost:5173`; paths, wildcards, and non-HTTP schemes are rejected. An empty value denies cross-origin browser requests. Same-origin requests and non-browser clients are unaffected.
 
-The dashboard's build-time `VITE_API_URL` is separate from gateway runtime variables. Set it to the API base URL when building the dashboard for a different origin; otherwise the dashboard uses the Vite `/api` development proxy.
+The dashboard's build-time `VITE_API_URL` is separate from gateway runtime variables and contains no secret. Set it in `apps/dashboard/.env` or the static-host build environment to the gateway origin (for example, `https://api.example.com`); leave it unset locally to use the Vite `/api` development proxy. Cross-origin deployments must also allow the dashboard origin in `CORS_ORIGINS`.
 
 `DATABASE_URL` is required in production. Do not commit `.env` or production secrets.
