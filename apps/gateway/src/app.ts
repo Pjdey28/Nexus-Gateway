@@ -8,6 +8,7 @@ import { env } from "@nexus/config";
 import { HttpError } from "@nexus/errors";
 import { ZodError } from "zod";
 import { loggingPlugin } from "./plugins/logging.js";
+import { middlewarePlugin } from "./plugins/middleware.js";
 import { ERROR_CODES, HTTP_STATUS } from "@nexus/constants";
 import type { HealthResponse } from "@nexus/contracts";
 import { healthQuerySchema } from "@nexus/validators";
@@ -18,6 +19,7 @@ export function createApp(): FastifyInstance {
   });
 
   loggingPlugin(app);
+  middlewarePlugin(app);
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error instanceof HttpError) {
@@ -70,15 +72,15 @@ export function createApp(): FastifyInstance {
             : "Internal server error"
       }
     });
+  });
 
-    app.setNotFoundHandler((_request, reply) => {
-      return reply.status(HTTP_STATUS.NOT_FOUND).send({
-        success: false,
-        error: {
-          code: ERROR_CODES.NOT_FOUND,
-          message: "Route not found"
-        }
-      });
+  app.setNotFoundHandler((_request, reply) => {
+    return reply.status(HTTP_STATUS.NOT_FOUND).send({
+      success: false,
+      error: {
+        code: ERROR_CODES.NOT_FOUND,
+        message: "Route not found"
+      }
     });
   });
 

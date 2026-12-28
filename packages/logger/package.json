@@ -6,10 +6,10 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
-    "build": "tsup src/index.ts --format esm --clean && tsc --emitDeclarationOnly --declaration",
+    "build": "tsup src/index.ts --format esm --clean && tsc --emitDeclarationOnly --declaration --composite false --incremental false",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --ext .ts",
-    "test": "echo \"No tests\""
+    "test": "vitest run"
   },
   "dependencies": {
     "pino": "^9.9.0",
@@ -17,5 +17,8 @@
   },
   "peerDependencies": {
     "fastify": "^5.6.0"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4"
   }
 }
