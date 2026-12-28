@@ -1,2 +1,2 @@
-export { env } from "./env.js";
+export { env, parseEnvironment } from "./env.js";
 export type { Environment } from "./env.js";

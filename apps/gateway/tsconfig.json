@@ -10,6 +10,7 @@
   "exclude": ["node_modules", "dist"],
   "references": [
     { "path": "../../packages/logger" },
-    { "path": "../../packages/config" }
+    { "path": "../../packages/config" },
+    { "path": "../../packages/errors" }
   ]
 }

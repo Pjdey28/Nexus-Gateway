@@ -9,10 +9,13 @@
     "build": "tsup src/index.ts --format esm --clean && tsc --emitDeclarationOnly --declaration",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src --ext .ts",
-    "test": "echo \"No tests\""
+    "test": "vitest run"
   },
   "dependencies": {
     "dotenv": "^17.2.2",
     "zod": "^4.1.5"
+  },
+  "devDependencies": {
+    "vitest": "^3.2.4"
   }
 }

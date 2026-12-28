@@ -6,6 +6,12 @@
     },
     {
       "path": "./packages/logger"
+    },
+    {
+      "path": "./packages/config"
+    },
+    {
+      "path": "./packages/errors"
     }
   ]
 }

@@ -1,0 +1,31 @@
+import { describe, expect, it } from "vitest";
+import { parseEnvironment } from "./env.js";
+
+describe("parseEnvironment", () => {
+  it("uses safe development defaults", () => {
+    const env = parseEnvironment({});
+    expect(env.NODE_ENV).toBe("development");
+    expect(env.HOST).toBe("0.0.0.0");
+    expect(env.PORT).toBe(3000);
+    expect(env.REDIS_HOST).toBe("127.0.0.1");
+  });
+
+  it("rejects invalid ports and log levels", () => {
+    expect(() => parseEnvironment({ PORT: "70000" })).toThrow(
+      "Invalid environment configuration"
+    );
+    expect(() => parseEnvironment({ LOG_LEVEL: "verbose" })).toThrow(
+      "Invalid environment configuration"
+    );
+  });
+
+  it("requires DATABASE_URL in production", () => {
+    expect(() =>
+      parseEnvironment({ NODE_ENV: "production", DATABASE_URL: undefined })
+    ).toThrow("DATABASE_URL is required in production");
+  });
+
+  it("parses Redis TLS as a boolean", () => {
+    expect(parseEnvironment({ REDIS_TLS: "true" }).REDIS_TLS).toBe(true);
+  });
+});

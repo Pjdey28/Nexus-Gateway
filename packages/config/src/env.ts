@@ -3,37 +3,73 @@ import { z } from "zod";
 
 dotenv.config();
 
-const EnvironmentSchema = z.object({
-  NODE_ENV: z
-    .enum([
-      "development",
-      "test",
-      "production"
-    ])
-    .default("development"),
+const EnvironmentSchema = z
+  .object({
+    NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    PORT: z.coerce.number().int().positive().max(65535).default(3000),
+    HOST: z.string().trim().min(1).default("0.0.0.0"),
+    LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
+    DATABASE_URL: z.string().trim().optional(),
+    REDIS_HOST: z.string().trim().min(1).default("127.0.0.1"),
+    REDIS_PORT: z.coerce.number().int().positive().max(65535).default(6379),
+    REDIS_PASSWORD: z.string().optional(),
+    REDIS_TLS: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true")
+  })
+  .superRefine((value, context) => {
+    if (value.NODE_ENV === "production" && (!value.DATABASE_URL || value.DATABASE_URL.length === 0)) {
+      context.addIssue({
+        code: "custom",
+        path: ["DATABASE_URL"],
+        message: "DATABASE_URL is required in production"
+      });
+    }
 
-  PORT: z.coerce
-    .number()
-    .int()
-    .positive()
-    .default(3000),
+    if (value.DATABASE_URL) {
+      try {
+        const url = new URL(value.DATABASE_URL);
+        if (url.protocol !== "postgresql:" && url.protocol !== "postgres:") {
+          throw new Error("unsupported protocol");
+        }
+      } catch {
+        context.addIssue({
+          code: "custom",
+          path: ["DATABASE_URL"],
+          message: "DATABASE_URL must be a valid PostgreSQL URL"
+        });
+      }
+    }
+  })
+  .transform((value) => ({
+    ...value,
+    DATABASE_URL:
+      value.DATABASE_URL ??
+      "postgresql://nexus:nexus@127.0.0.1:5432/nexus_gateway"
+  }));
 
-  HOST: z
-    .string()
-    .default("0.0.0.0"),
+export function parseEnvironment(input: NodeJS.ProcessEnv = process.env): Environment {
+  const result = EnvironmentSchema.safeParse(input);
+  if (!result.success) {
+    const details = result.error.issues
+      .map((issue) => `${issue.path.join(".") || "environment"}: ${issue.message}`)
+      .join("; ");
+    throw new Error(`Invalid environment configuration: ${details}`);
+  }
+  return result.data;
+}
 
-  LOG_LEVEL: z
-    .enum([
-      "fatal",
-      "error",
-      "warn",
-      "info",
-      "debug",
-      "trace"
-    ])
-    .default("info")
-});
+export interface Environment {
+  NODE_ENV: "development" | "test" | "production";
+  PORT: number;
+  HOST: string;
+  LOG_LEVEL: "fatal" | "error" | "warn" | "info" | "debug" | "trace";
+  DATABASE_URL: string;
+  REDIS_HOST: string;
+  REDIS_PORT: number;
+  REDIS_PASSWORD?: string;
+  REDIS_TLS: boolean;
+}
 
-export const env = EnvironmentSchema.parse(process.env);
-
-export type Environment = typeof env;
+export const env: Environment = parseEnvironment();
