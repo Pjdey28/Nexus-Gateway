@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { HttpError } from "@nexus/errors";
 import { createApp } from "./app.js";
+import { createServer } from "node:http";
 
 describe("gateway HTTP integration", () => {
   it("returns a healthy response for GET /health", async () => {
@@ -148,6 +149,119 @@ describe("gateway HTTP integration", () => {
     expect(JSON.stringify(response.json())).not.toContain("stack");
     await app.close();
   });
+
+  it("returns 429 when the distributed rate limit is exceeded", async () => {
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-1",
+        tenantId: "tenant-1",
+        tenant: { id: "tenant-1", slug: "tenant-a", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => ({
+        allowed: false,
+        count: 101,
+        remaining: 0,
+        resetSeconds: 30
+      }),
+      ratePolicyLookup: async () => ({ requests: 100, windowSec: 60 })
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: "/limited",
+      headers: { "x-api-key": "ngw_live_test" }
+    });
+    expect(response.statusCode).toBe(429);
+    expect(response.headers["retry-after"]).toBe("30");
+    await app.close();
+  });
+
+  it("fails closed with 503 when Redis rate limiting fails", async () => {
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-1",
+        tenantId: "tenant-1",
+        tenant: { id: "tenant-1", slug: "tenant-a", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => {
+        throw new Error("Redis unavailable");
+      },
+      ratePolicyLookup: async () => ({ requests: 100, windowSec: 60 })
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: "/limited",
+      headers: { "x-api-key": "ngw_live_test" }
+    });
+    expect(response.statusCode).toBe(503);
+    expect(response.json().error.code).toBe("SERVICE_UNAVAILABLE");
+    await app.close();
+  });
+
+  it("forwards a GET request to a local upstream without the API key", async () => {
+    const upstream = createServer((request, response) => {
+      let body = "";
+      request.on("data", (chunk) => {
+        body += chunk.toString();
+      });
+      request.on("end", () => {
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({
+          method: request.method,
+          url: request.url,
+          apiKey: request.headers["x-api-key"] ?? null,
+          body
+        }));
+      });
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const address = upstream.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Local upstream did not bind");
+    }
+
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-1",
+        tenantId: "tenant-1",
+        tenant: { id: "tenant-1", slug: "tenant-a", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => ({
+        allowed: true,
+        count: 1,
+        remaining: 99,
+        resetSeconds: 60
+      }),
+      ratePolicyLookup: async () => ({ requests: 100, windowSec: 60 }),
+      routeLookup: async () => ({
+        publicPath: "/echo",
+        methods: ["GET"],
+        upstream: {
+          baseUrl: `http://127.0.0.1:${address.port}`,
+          timeoutMs: 5000,
+          healthy: true
+        }
+      })
+    });
+
+    const response = await app.inject({
+      method: "GET",
+      url: "/echo?value=hello",
+      headers: { "x-api-key": "ngw_live_test" }
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.json().url).toBe("/echo?value=hello");
+    expect(response.json().apiKey).toBeNull();
+    await app.close();
+    await new Promise<void>((resolve, reject) => {
+      upstream.close((error) => error ? reject(error) : resolve());
+    });
+  }, 15000);
 
   it("returns 400 when required body data is missing", async () => {
     const app = createApp();

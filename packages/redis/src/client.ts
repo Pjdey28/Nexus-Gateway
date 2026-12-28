@@ -61,4 +61,37 @@ export class RedisClient {
   async healthCheck(): Promise<boolean> {
     return this.ping();
   }
+
+  async consumeRateLimit(
+    key: string,
+    limit: number,
+    windowSeconds: number
+  ): Promise<{ allowed: boolean; count: number; remaining: number; resetSeconds: number }> {
+    const lua = `
+      local count = redis.call("INCR", KEYS[1])
+      if count == 1 then
+        redis.call("EXPIRE", KEYS[1], ARGV[2])
+      end
+      local ttl = redis.call("TTL", KEYS[1])
+      if count > tonumber(ARGV[1]) then
+        return {0, count, ttl}
+      end
+      return {1, count, ttl}
+    `;
+    const result = (await this.client.eval(
+      lua,
+      1,
+      key,
+      String(limit),
+      String(windowSeconds)
+    )) as [number, number, number];
+    const count = Number(result[1]);
+    const resetSeconds = Math.max(0, Number(result[2]));
+    return {
+      allowed: Number(result[0]) === 1,
+      count,
+      remaining: Math.max(0, limit - count),
+      resetSeconds
+    };
+  }
 }

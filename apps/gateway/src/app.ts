@@ -7,6 +7,7 @@ import { logger } from "@nexus/logger";
 import { env } from "@nexus/config";
 import { HttpError } from "@nexus/errors";
 import { z, ZodError } from "zod";
+import replyFrom from "@fastify/reply-from";
 import { loggingPlugin } from "./plugins/logging.js";
 import { middlewarePlugin } from "./plugins/middleware.js";
 import { ERROR_CODES, HTTP_STATUS } from "@nexus/constants";
@@ -20,6 +21,22 @@ export interface AppDependencies {
   databaseCheck?: () => Promise<boolean>;
   redisCheck?: () => Promise<boolean>;
   apiKeyLookup?: (hash: string) => Promise<ApiKeyLookup | null>;
+  redisConsume?: (key: string, limit: number, windowSeconds: number) => Promise<RateLimitResult>;
+  routeLookup?: (tenantId: string, publicPath: string) => Promise<GatewayRouteLookup | null>;
+  ratePolicyLookup?: (tenantId: string) => Promise<{ requests: number; windowSec: number } | null>;
+}
+
+export interface RateLimitResult {
+  allowed: boolean;
+  count: number;
+  remaining: number;
+  resetSeconds: number;
+}
+
+export interface GatewayRouteLookup {
+  publicPath: string;
+  methods: string[];
+  upstream: { baseUrl: string; timeoutMs: number; healthy: boolean } | null;
 }
 
 export interface ApiKeyLookup {
@@ -49,6 +66,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
 
   loggingPlugin(app);
   middlewarePlugin(app);
+  app.register(replyFrom);
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error instanceof HttpError) {
@@ -397,6 +415,218 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       data: { revokedAt: key.revokedAt ?? new Date() }
     });
     return { success: true, data: toSafeApiKey(revoked) };
+  });
+
+  app.post("/admin/tenants/:tenantId/upstreams", {
+    preHandler: authenticateAdmin
+  }, async (request, reply) => {
+    const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
+    const body = z.object({
+      name: z.string().trim().min(1).max(200),
+      baseUrl: z.string().url(),
+      timeoutMs: z.number().int().positive().max(120000).default(10000)
+    }).parse(request.body);
+    const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
+    if (!tenant) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Tenant not found" }
+      });
+    }
+    const upstream = await database.upstreamService.create({
+      data: { tenantId: tenant.id, ...body }
+    });
+    return reply.status(201).send({ success: true, data: upstream });
+  });
+
+  app.get("/admin/tenants/:tenantId/upstreams", {
+    preHandler: authenticateAdmin
+  }, async (request, reply) => {
+    const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
+    const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
+    if (!tenant) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Tenant not found" }
+      });
+    }
+    const upstreams = await database.upstreamService.findMany({
+      where: { tenantId: tenant.id },
+      orderBy: { createdAt: "asc" }
+    });
+    return { success: true, data: upstreams };
+  });
+
+  app.post("/admin/tenants/:tenantId/routes", {
+    preHandler: authenticateAdmin
+  }, async (request, reply) => {
+    const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
+    const body = z.object({
+      name: z.string().trim().min(1).max(200),
+      publicPath: z.string().trim().startsWith("/"),
+      methods: z.array(z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])).min(1),
+      upstreamId: z.string().min(1)
+    }).parse(request.body);
+    const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
+    if (!tenant) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Tenant not found" }
+      });
+    }
+    const upstream = await database.upstreamService.findFirst({
+      where: { id: body.upstreamId, tenantId: tenant.id }
+    });
+    if (!upstream) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Upstream not found" }
+      });
+    }
+    const route = await database.gatewayRoute.create({
+      data: { tenantId: tenant.id, ...body }
+    });
+    return reply.status(201).send({ success: true, data: route });
+  });
+
+  app.all("/*", async (request, reply) => {
+    const header = request.headers["x-api-key"];
+    const secret = Array.isArray(header) ? header[0] : header;
+    if (!secret) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Gateway route not found" }
+      });
+    }
+
+    await authenticateTenant(request, reply);
+    if (reply.sent) {
+      return;
+    }
+
+    if (!request.auth) {
+      return reply.status(401).send({
+        success: false,
+        error: { code: "UNAUTHORIZED", message: "Authentication required" }
+      });
+    }
+
+    let policy: { requests: number; windowSec: number } | null = null;
+    try {
+      policy = dependencies.ratePolicyLookup
+        ? await dependencies.ratePolicyLookup(request.auth.tenantId)
+        : await database.rateLimitPolicy.findFirst({
+            where: { tenantId: request.auth.tenantId },
+            orderBy: { createdAt: "asc" }
+          });
+    } catch {
+      policy = null;
+    }
+    const limit = policy?.requests ?? 100;
+    const windowSeconds = policy?.windowSec ?? 60;
+
+    if (!dependencies.redisConsume) {
+      return reply.status(503).send({
+        success: false,
+        error: { code: "SERVICE_UNAVAILABLE", message: "Rate limit service unavailable" }
+      });
+    }
+
+    let rateLimit: RateLimitResult;
+    try {
+      rateLimit = await dependencies.redisConsume(
+        `nexus:ratelimit:${request.auth.tenantId}:${request.auth.apiKeyId}`,
+        limit,
+        windowSeconds
+      );
+    } catch {
+      return reply.status(503).send({
+        success: false,
+        error: { code: "SERVICE_UNAVAILABLE", message: "Rate limit service unavailable" }
+      });
+    }
+
+    reply.header("X-RateLimit-Limit", String(limit));
+    reply.header("X-RateLimit-Remaining", String(rateLimit.remaining));
+    reply.header("X-RateLimit-Reset", String(rateLimit.resetSeconds));
+    if (!rateLimit.allowed) {
+      reply.header("Retry-After", String(rateLimit.resetSeconds));
+      return reply.status(429).send({
+        success: false,
+        error: { code: "RATE_LIMITED", message: "Rate limit exceeded", details: { retryAfterSeconds: rateLimit.resetSeconds } }
+      });
+    }
+
+    let route: {
+      publicPath: string;
+      methods: string[];
+      upstream: { baseUrl: string; timeoutMs: number; healthy: boolean } | null;
+    } | null = null;
+    try {
+      const publicPath = request.url.split("?")[0];
+      route = dependencies.routeLookup
+        ? await dependencies.routeLookup(request.auth.tenantId, publicPath)
+        : await database.gatewayRoute.findFirst({
+            where: {
+              tenantId: request.auth.tenantId,
+              publicPath,
+              active: true
+            },
+            include: { upstream: true }
+          });
+    } catch {
+      route = null;
+    }
+
+    if (!route || !route.methods.includes(request.method)) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Gateway route not found" }
+      });
+    }
+    if (!route.upstream || !route.upstream.healthy) {
+      return reply.status(503).send({
+        success: false,
+        error: { code: "SERVICE_UNAVAILABLE", message: "No healthy upstream available" }
+      });
+    }
+
+    const target = new URL(route.upstream.baseUrl);
+    const incoming = new URL(request.url, "http://gateway.invalid");
+    target.pathname = `${target.pathname.replace(/\/$/, "")}${incoming.pathname}`;
+    target.search = incoming.search;
+
+    return reply.from(target.toString(), {
+      rewriteRequestHeaders: (_originalRequest, headers) => {
+        const safe = { ...headers };
+        delete safe.authorization;
+        delete safe["x-api-key"];
+        delete safe.host;
+        delete safe.connection;
+        delete safe["keep-alive"];
+        delete safe["transfer-encoding"];
+        delete safe.te;
+        delete safe.trailer;
+        delete safe.upgrade;
+        return safe;
+      },
+      timeout: route.upstream.timeoutMs,
+      onError: (response, error) => {
+        response.status(502).send({
+          success: false,
+          error: {
+            code: "BAD_GATEWAY",
+            message: "Upstream request failed",
+            details: {
+              reason:
+                typeof error === "object" && error && "code" in error
+                  ? String(error.code)
+                  : "UPSTREAM_UNAVAILABLE"
+            }
+          }
+        });
+      }
+    });
   });
 
   return app;

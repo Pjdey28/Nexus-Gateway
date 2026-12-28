@@ -20,5 +20,8 @@ Send `x-admin-key: <administrator-key>` to administrator endpoints.
 - `POST /admin/tenants/:tenantId/api-keys`
 - `GET /admin/tenants/:tenantId/api-keys`
 - `POST /admin/tenants/:tenantId/api-keys/:keyId/revoke`
+- `POST /admin/tenants/:tenantId/upstreams`
+- `GET /admin/tenants/:tenantId/upstreams`
+- `POST /admin/tenants/:tenantId/routes`
 
 API-key creation returns the complete secret once. Subsequent list and detail responses omit key hashes and never return the original secret.

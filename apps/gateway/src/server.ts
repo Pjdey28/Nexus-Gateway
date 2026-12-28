@@ -21,7 +21,9 @@ export async function startServer(): Promise<void> {
   }
 
   const app = createApp({
-    redisCheck: () => redis.healthCheck()
+    redisCheck: () => redis.healthCheck(),
+    redisConsume: (key, limit, windowSeconds) =>
+      redis.consumeRateLimit(key, limit, windowSeconds)
   });
 
   try {
