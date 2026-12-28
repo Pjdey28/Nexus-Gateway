@@ -12,6 +12,9 @@
     },
     {
       "path": "./packages/errors"
+    },
+    {
+      "path": "./packages/constants"
     }
   ]
 }

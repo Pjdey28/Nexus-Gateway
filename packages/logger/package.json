@@ -14,5 +14,8 @@
   "dependencies": {
     "pino": "^9.9.0",
     "pino-pretty": "^13.1.1"
+  },
+  "peerDependencies": {
+    "fastify": "^5.6.0"
   }
 }

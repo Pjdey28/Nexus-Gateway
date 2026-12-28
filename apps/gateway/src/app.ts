@@ -7,11 +7,15 @@ import { logger } from "@nexus/logger";
 import { env } from "@nexus/config";
 import { HttpError } from "@nexus/errors";
 import { ZodError } from "zod";
+import { loggingPlugin } from "./plugins/logging.js";
+import { ERROR_CODES, HTTP_STATUS } from "@nexus/constants";
 
 export function createApp(): FastifyInstance {
   const app = Fastify({
     loggerInstance: logger as FastifyBaseLogger
   });
+
+  loggingPlugin(app);
 
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error instanceof HttpError) {
@@ -32,10 +36,10 @@ export function createApp(): FastifyInstance {
           issue.message
         ])
       );
-      return reply.status(400).send({
+      return reply.status(HTTP_STATUS.BAD_REQUEST).send({
         success: false,
         error: {
-          code: "VALIDATION_ERROR",
+          code: ERROR_CODES.VALIDATION_ERROR,
           message: "Validation failed",
           details
         }
@@ -43,10 +47,10 @@ export function createApp(): FastifyInstance {
     }
 
     if (error.validation) {
-      return reply.status(400).send({
+      return reply.status(HTTP_STATUS.BAD_REQUEST).send({
         success: false,
         error: {
-          code: "VALIDATION_ERROR",
+          code: ERROR_CODES.VALIDATION_ERROR,
           message: "Validation failed",
           details: error.validation
         }
@@ -54,15 +58,25 @@ export function createApp(): FastifyInstance {
     }
 
     request.log.error({ err: error }, "Unhandled application error");
-    return reply.status(500).send({
+    return reply.status(HTTP_STATUS.INTERNAL_SERVER_ERROR).send({
       success: false,
       error: {
-        code: "INTERNAL_ERROR",
+        code: ERROR_CODES.INTERNAL_ERROR,
         message:
           env.NODE_ENV === "production"
             ? "An unexpected error occurred"
             : "Internal server error"
       }
+    });
+
+    app.setNotFoundHandler((_request, reply) => {
+      return reply.status(HTTP_STATUS.NOT_FOUND).send({
+        success: false,
+        error: {
+          code: ERROR_CODES.NOT_FOUND,
+          message: "Route not found"
+        }
+      });
     });
   });
 
