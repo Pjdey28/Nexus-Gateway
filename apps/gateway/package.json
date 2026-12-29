@@ -22,6 +22,7 @@
     "@nexus/errors": "workspace:*",
     "@nexus/logger": "workspace:*",
     "@nexus/metrics": "workspace:*",
+    "@nexus/rabbitmq": "workspace:*",
     "@nexus/redis": "workspace:*",
     "@nexus/tracing": "workspace:*",
     "@nexus/validators": "workspace:*",

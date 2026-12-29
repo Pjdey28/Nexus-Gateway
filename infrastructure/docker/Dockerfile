@@ -19,6 +19,7 @@ RUN corepack enable \
 
 COPY --from=build --chown=nexus:nexus /workspace/node_modules ./node_modules
 COPY --from=build --chown=nexus:nexus /workspace/apps/gateway ./apps/gateway
+COPY --from=build --chown=nexus:nexus /workspace/apps/worker ./apps/worker
 COPY --from=build --chown=nexus:nexus /workspace/packages ./packages
 COPY --from=build --chown=nexus:nexus /workspace/package.json ./package.json
 COPY --from=build --chown=nexus:nexus /workspace/pnpm-workspace.yaml ./pnpm-workspace.yaml

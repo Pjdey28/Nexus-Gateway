@@ -32,7 +32,15 @@ import {
 import { gatewayApiUrl } from "./dashboard.js";
 import "./styles.css";
 
-type Page = "overview" | "tenants" | "keys" | "routing" | "analytics" | "guardrails" | "audit";
+type Page =
+  | "overview"
+  | "tenants"
+  | "keys"
+  | "routing"
+  | "analytics"
+  | "guardrails"
+  | "rabbitmq"
+  | "audit";
 type Tone = "good" | "warning" | "bad" | "neutral";
 type Notice = { tone: Tone; title: string; detail?: string };
 
@@ -99,6 +107,24 @@ interface Metrics {
 interface Readiness {
   database: string;
   redis: string;
+  rabbitmq: string;
+}
+
+interface RabbitMQQueue {
+  name: string;
+  messagesReady: number;
+  messagesUnacknowledged: number;
+  consumers: number;
+}
+
+interface RabbitMQStatus {
+  connection: "connected" | "disconnected";
+  managementAvailable: boolean;
+  queues: RabbitMQQueue[];
+  processingFailures: number;
+  retries: number;
+  deadLetterReadyMessages: number;
+  pendingOutbox: number;
 }
 
 interface Analytics {
@@ -157,6 +183,7 @@ const navigation: { id: Page; label: string; icon: typeof LayoutDashboard }[] = 
   { id: "routing", label: "Routing", icon: RouteIcon },
   { id: "analytics", label: "Analytics", icon: BarChart3 },
   { id: "guardrails", label: "Limits & resilience", icon: Shield },
+  { id: "rabbitmq", label: "RabbitMQ", icon: Activity },
   { id: "audit", label: "Audit log", icon: ClipboardList },
 ];
 
@@ -194,6 +221,11 @@ const pageCopy: Record<Page, { eyebrow: string; title: string; description: stri
     title: "Limits & resilience",
     description:
       "Set a tenant request budget and see the circuit-breaker posture of each upstream.",
+  },
+  rabbitmq: {
+    eyebrow: "Background processing",
+    title: "RabbitMQ operations",
+    description: "Inspect durable event queues, worker activity, retries, and dead-letter backlog.",
   },
   audit: {
     eyebrow: "Security",
@@ -273,6 +305,9 @@ function App() {
   );
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [readiness, setReadiness] = useState<Readiness | null>(null);
+  const [rabbitMQ, setRabbitMQ] = useState<RabbitMQStatus | null>(null);
+  const [rabbitLoading, setRabbitLoading] = useState(false);
+  const [rabbitError, setRabbitError] = useState("");
   const [keys, setKeys] = useState<ApiKeyRecord[]>([]);
   const [upstreams, setUpstreams] = useState<Upstream[]>([]);
   const [routes, setRoutes] = useState<GatewayRoute[]>([]);
@@ -322,13 +357,33 @@ function App() {
     [adminKey],
   );
 
+  const loadRabbitMQ = useCallback(async () => {
+    if (!adminKey) return;
+    setRabbitLoading(true);
+    setRabbitError("");
+    try {
+      setRabbitMQ(await request<RabbitMQStatus>("/admin/rabbitmq", adminKey));
+    } catch (error) {
+      setRabbitError(error instanceof Error ? error.message : "RabbitMQ metrics could not be loaded.");
+    } finally {
+      setRabbitLoading(false);
+    }
+  }, [adminKey]);
+
+  useEffect(() => {
+    if (!connected || page !== "rabbitmq") return;
+    void loadRabbitMQ();
+    const timer = window.setInterval(() => void loadRabbitMQ(), 10_000);
+    return () => window.clearInterval(timer);
+  }, [connected, loadRabbitMQ, page]);
+
   const refresh = useCallback(
     async (key = adminKey, tenantId = activeTenantId) => {
       if (!key) return;
       setBusy(true);
       try {
         const [nextReadiness, nextMetrics, nextTenants] = await Promise.all([
-          request<Readiness>("/ready", key),
+          request<Readiness>("/ready", key).catch(() => null),
           request<Metrics>("/metrics", key),
           request<Tenant[]>("/admin/tenants", key),
         ]);
@@ -404,7 +459,7 @@ function App() {
     try {
       await request<{ authenticated: boolean }>("/admin/status", candidate);
       const [nextReadiness, nextMetrics, nextTenants] = await Promise.all([
-        request<Readiness>("/ready", candidate),
+        request<Readiness>("/ready", candidate).catch(() => null),
         request<Metrics>("/metrics", candidate),
         request<Tenant[]>("/admin/tenants", candidate),
       ]);
@@ -624,6 +679,8 @@ function App() {
     setAdminKey("");
     setConnected(false);
     setReadiness(null);
+    setRabbitMQ(null);
+    setRabbitError("");
     setMetrics(null);
     setKeys([]);
     setUpstreams([]);
@@ -641,7 +698,8 @@ function App() {
     });
   }
 
-  const tenantName = selectedTenant?.name ?? (page === "audit" ? "All tenants" : "Select a tenant");
+  const tenantName =
+    selectedTenant?.name ?? (page === "audit" || page === "rabbitmq" ? "System-wide" : "Select a tenant");
 
   return (
     <div className="app-shell">
@@ -718,6 +776,14 @@ function App() {
           className="mobile-backdrop"
           aria-label="Close navigation"
           onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+      {page === "rabbitmq" && (
+        <RabbitMQPage
+          status={rabbitMQ}
+          loading={rabbitLoading}
+          error={rabbitError}
+          onRefresh={() => void loadRabbitMQ()}
         />
       )}
 
@@ -1100,6 +1166,7 @@ function OverviewPage({
   const dependencies = [
     { label: "PostgreSQL", value: readiness?.database ?? "unknown" },
     { label: "Redis", value: readiness?.redis ?? "unknown" },
+    { label: "RabbitMQ", value: readiness?.rabbitmq ?? "unknown" },
   ];
 
   return (
@@ -1179,7 +1246,13 @@ function OverviewPage({
             {dependencies.map(({ label, value }) => (
               <div className="dependency-row" key={label}>
                 <span className="dependency-icon">
-                  {label === "PostgreSQL" ? <Server size={16} /> : <Zap size={16} />}
+                  {label === "PostgreSQL" ? (
+                    <Server size={16} />
+                  ) : label === "Redis" ? (
+                    <Zap size={16} />
+                  ) : (
+                    <Activity size={16} />
+                  )}
                 </span>
                 <span className="dependency-name">{label}</span>
                 <StatusBadge
@@ -2161,6 +2234,143 @@ function AuditPage({
         </div>
       )}
     </Panel>
+  );
+}
+
+function RabbitMQPage({
+  status,
+  loading,
+  error,
+  onRefresh,
+}: {
+  status: RabbitMQStatus | null;
+  loading: boolean;
+  error: string;
+  onRefresh: () => void;
+}) {
+  const connected = status?.connection === "connected";
+  return (
+    <>
+      <div className="metric-grid">
+        <MetricCard
+          label="Broker connection"
+          value={status ? (connected ? "Connected" : "Offline") : "—"}
+          detail={
+            status?.managementAvailable
+              ? "AMQP and management API responding"
+              : "Server-side connection health"
+          }
+          icon={Activity}
+          tone={connected ? "green" : "slate"}
+        />
+        <MetricCard
+          label="Pending outbox"
+          value={compactNumber(status?.pendingOutbox ?? 0)}
+          detail="Durable events awaiting broker confirmation"
+          icon={Clock3}
+          tone="blue"
+        />
+        <MetricCard
+          label="Processing failures"
+          value={compactNumber(status?.processingFailures ?? 0)}
+          detail="Failed consumer attempts, cumulative"
+          icon={AlertTriangle}
+          tone="amber"
+        />
+        <MetricCard
+          label="Retries"
+          value={compactNumber(status?.retries ?? 0)}
+          detail="Confirmed retry deliveries"
+          icon={RefreshCw}
+          tone="slate"
+        />
+        <MetricCard
+          label="Dead-letter ready"
+          value={compactNumber(status?.deadLetterReadyMessages ?? 0)}
+          detail="Messages waiting in dead-letter queues"
+          icon={LockKeyhole}
+          tone={status?.deadLetterReadyMessages ? "amber" : "green"}
+        />
+      </div>
+
+      <Panel
+        title="Queue activity"
+        subtitle="Ready, unacknowledged, and active consumer counts from RabbitMQ"
+        action={
+          <button
+            className="button button-outline button-small"
+            onClick={onRefresh}
+            disabled={loading}
+          >
+            <RefreshCw size={13} className={loading ? "spin" : ""} />
+            Refresh
+          </button>
+        }
+      >
+        {error && (
+          <div className="notice notice-bad audit-error" role="alert">
+            <AlertTriangle size={15} />
+            <span>{error}</span>
+          </div>
+        )}
+        {status && !status.managementAvailable && (
+          <div className="queue-notice" role="status">
+            <span className={`system-dot ${connected ? "system-dot-warn" : "system-dot-bad"}`} />
+            {connected
+              ? "The broker is connected, but queue metrics are unavailable."
+              : "RabbitMQ is disconnected. Events remain in PostgreSQL until the broker reconnects."}
+          </div>
+        )}
+        {loading && !status ? (
+          <div className="audit-loading" role="status">
+            <LoaderCircle size={16} className="spin" /> Loading RabbitMQ metrics…
+          </div>
+        ) : status?.queues.length ? (
+          <div className="table-wrap">
+            <table className="data-table queue-table">
+              <thead>
+                <tr>
+                  <th>Queue</th>
+                  <th>Ready</th>
+                  <th>Unacknowledged</th>
+                  <th>Consumers</th>
+                  <th>State</th>
+                </tr>
+              </thead>
+              <tbody>
+                {status.queues.map((queue) => (
+                  <tr key={queue.name}>
+                    <td><code className="queue-name">{queue.name}</code></td>
+                    <td>{compactNumber(queue.messagesReady)}</td>
+                    <td>{compactNumber(queue.messagesUnacknowledged)}</td>
+                    <td>{queue.consumers}</td>
+                    <td>
+                      <StatusBadge
+                        label={queue.consumers ? "Consuming" : queue.messagesReady ? "Waiting" : "Idle"}
+                        tone={queue.consumers ? "good" : queue.messagesReady ? "warning" : "neutral"}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <EmptyState
+            icon={Activity}
+            title={status?.managementAvailable ? "No queues reported" : "Queue metrics unavailable"}
+            detail={
+              status?.managementAvailable
+                ? "The RabbitMQ management API returned no monitored queues."
+                : "Check the broker connection and management API permissions."
+            }
+          />
+        )}
+        <div className="panel-footnote">
+          <span className="live-pulse" /> Refreshes every 10 seconds. Broker credentials are never sent to this page.
+        </div>
+      </Panel>
+    </>
   );
 }
 

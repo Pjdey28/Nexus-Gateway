@@ -17,7 +17,11 @@ export class CircuitBreaker {
     private readonly storage: CircuitStorage,
     private readonly failureThreshold = 5,
     private readonly resetTimeoutMs = 30000,
-    private readonly onStateChange?: (from: CircuitStateName, to: CircuitStateName) => void
+    private readonly onStateChange?: (
+      from: CircuitStateName,
+      to: CircuitStateName,
+      upstreamId: string
+    ) => void
   ) {}
 
   private key(upstreamId: string): string {
@@ -37,7 +41,7 @@ export class CircuitBreaker {
           JSON.stringify({ state: "HALF_OPEN", failures: state.failures, openedAt: state.openedAt }),
           60
         );
-        this.onStateChange?.("OPEN", "HALF_OPEN");
+        this.onStateChange?.("OPEN", "HALF_OPEN", upstreamId);
         return { allowed: true, state: "HALF_OPEN" };
       }
       return { allowed: false, state: "OPEN" };
@@ -57,7 +61,7 @@ export class CircuitBreaker {
         JSON.stringify({ state: "OPEN", failures, openedAt: Date.now() }),
         60
       );
-      this.onStateChange?.(current.state, "OPEN");
+      this.onStateChange?.(current.state, "OPEN", upstreamId);
       return "OPEN";
     }
     await this.storage.set(
@@ -73,7 +77,7 @@ export class CircuitBreaker {
     await this.storage.delete(this.key(upstreamId));
     if (raw) {
       const current = JSON.parse(raw) as CircuitState;
-      this.onStateChange?.(current.state, "CLOSED");
+      this.onStateChange?.(current.state, "CLOSED", upstreamId);
     }
   }
 }

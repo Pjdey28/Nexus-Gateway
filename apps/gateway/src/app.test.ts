@@ -146,14 +146,30 @@ describe("gateway HTTP integration", () => {
     await app.close();
   });
 
-  it("reports readiness when PostgreSQL and Redis are available", async () => {
+  it("reports readiness when PostgreSQL, Redis, and RabbitMQ are available", async () => {
     const app = createApp({
       databaseCheck: async () => true,
       redisCheck: async () => true
     });
     const response = await app.inject({ method: "GET", url: "/ready" });
     expect(response.statusCode).toBe(200);
-    expect(response.json().data).toEqual({ database: "ready", redis: "ready" });
+    expect(response.json().data).toEqual({
+      database: "ready",
+      redis: "ready",
+      rabbitmq: "ready"
+    });
+    await app.close();
+  });
+
+  it("reports RabbitMQ as unavailable when checking readiness", async () => {
+    const app = createApp({
+      databaseCheck: async () => true,
+      redisCheck: async () => true,
+      rabbitCheck: async () => false
+    });
+    const response = await app.inject({ method: "GET", url: "/ready" });
+    expect(response.statusCode).toBe(503);
+    expect(response.json().error.details.rabbitmq).toBe("unavailable");
     await app.close();
   });
 
@@ -193,6 +209,137 @@ describe("gateway HTTP integration", () => {
     });
     expect(response.statusCode).toBe(200);
     expect(response.json().data.tenantSlug).toBe("tenant-a");
+    await app.close();
+  });
+
+  it("writes authenticated request events through the configured outbox sink", async () => {
+    const events: Array<{ type: string; tenantId: string; statusCode: number }> = [];
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-1",
+        tenantId: "tenant-1",
+        tenant: { id: "tenant-1", slug: "tenant-a", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      enqueueEvent: async (event) => {
+        if (event.type === "request.completed" || event.type === "request.failed") {
+          events.push({
+            type: event.type,
+            tenantId: event.tenantId,
+            statusCode: event.statusCode
+          });
+        }
+      }
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: "/tenant/me",
+      headers: { "x-api-key": "ngw_live_test" }
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: "request.completed",
+      tenantId: "tenant-1",
+      statusCode: 200
+    });
+    await app.close();
+  });
+
+  it("writes a rate-limit event when an authenticated request is rejected", async () => {
+    const events: Array<{ type: string; tenantId: string; requestId: string }> = [];
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-1",
+        tenantId: "tenant-1",
+        tenant: { id: "tenant-1", slug: "tenant-a", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => ({
+        allowed: false,
+        count: 2,
+        remaining: 0,
+        resetSeconds: 30
+      }),
+      ratePolicyLookup: async () => null,
+      enqueueEvent: async (event) => {
+        if (event.type === "rate_limit.exceeded") {
+          events.push({
+            type: event.type,
+            tenantId: event.tenantId,
+            requestId: event.requestId
+          });
+        }
+      }
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: "/limited",
+      headers: { "x-api-key": "ngw_live_test" }
+    });
+
+    expect(response.statusCode).toBe(429);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: "rate_limit.exceeded",
+      tenantId: "tenant-1"
+    });
+    await app.close();
+  });
+
+  it("writes upstream failure events for proxy connection errors", async () => {
+    const events: Array<{ type: string; serviceId: string; tenantId: string }> = [];
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-1",
+        tenantId: "tenant-1",
+        tenant: { id: "tenant-1", slug: "tenant-a", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => ({
+        allowed: true,
+        count: 1,
+        remaining: 99,
+        resetSeconds: 30
+      }),
+      ratePolicyLookup: async () => null,
+      routeLookup: async () => ({
+        publicPath: "/proxy",
+        methods: ["GET"],
+        upstream: {
+          id: "upstream-1",
+          baseUrl: "http://127.0.0.1:1",
+          timeoutMs: 1000,
+          healthy: true
+        }
+      }),
+      enqueueEvent: async (event) => {
+        if (event.type === "upstream.failure") {
+          events.push({
+            type: event.type,
+            serviceId: event.serviceId,
+            tenantId: event.tenantId
+          });
+        }
+      }
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: "/proxy",
+      headers: { "x-api-key": "ngw_live_test" }
+    });
+
+    expect(response.statusCode).toBe(502);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      type: "upstream.failure",
+      serviceId: "upstream-1",
+      tenantId: "tenant-1"
+    });
     await app.close();
   });
 

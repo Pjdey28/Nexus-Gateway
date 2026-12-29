@@ -142,7 +142,7 @@ export class MetricsCollector {
     this.activeRequests.dec();
   }
 
-  setDependencyHealth(dependency: "postgres" | "redis", available: boolean): void {
+  setDependencyHealth(dependency: "postgres" | "redis" | "rabbitmq", available: boolean): void {
     this.dependencyHealth.set({ dependency }, available ? 1 : 0);
   }
 

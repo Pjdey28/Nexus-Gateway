@@ -1372,6 +1372,35 @@ code {
 .audit-pagination {
   padding-bottom: 0;
 }
+.queue-table {
+  min-width: 650px;
+}
+.queue-name {
+  color: #536f5d;
+  font-size: 9px;
+}
+.queue-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 13px;
+  padding: 10px 12px;
+  border: 1px solid #efe2c7;
+  border-radius: 5px;
+  color: #856638;
+  background: #fcf8ef;
+  font-size: 10px;
+}
+.queue-notice .system-dot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: #c28a37;
+}
+.queue-notice .system-dot-bad {
+  background: #b94f4a;
+}
 .method-list {
   display: flex;
   gap: 4px;

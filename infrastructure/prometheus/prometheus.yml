@@ -14,3 +14,8 @@ scrape_configs:
     static_configs:
       - targets:
           - gateway:3000
+
+  - job_name: rabbitmq
+    static_configs:
+      - targets:
+          - rabbitmq:15692

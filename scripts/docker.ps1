@@ -9,7 +9,7 @@ $compose = Join-Path $root "infrastructure\docker\docker-compose.yml"
 $envFile = Join-Path $root ".env"
 
 if (-not (Test-Path $envFile)) {
-  throw "Missing root .env file. Copy .env.example to .env and set POSTGRES_PASSWORD, REDIS_PASSWORD, ADMIN_API_KEY, and API_KEY_PEPPER."
+  throw "Missing root .env file. Copy .env.example to .env and set POSTGRES_PASSWORD, RABBITMQ_PASSWORD, ADMIN_API_KEY, and API_KEY_PEPPER."
 }
 
 $composeArgs = @(
@@ -32,4 +32,8 @@ switch ($Action) {
     & docker @($composeArgs + @("down"))
     & docker @($composeArgs + @("up", "-d"))
   }
+}
+
+if ($LASTEXITCODE -ne 0) {
+  exit $LASTEXITCODE
 }

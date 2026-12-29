@@ -49,7 +49,7 @@ describe("CircuitBreaker", () => {
       memoryStorage(),
       1,
       1,
-      (from, to) => transitions.push(`${from}:${to}`)
+      (from, to, upstreamId) => transitions.push(`${from}:${to}:${upstreamId}`)
     );
 
     await breaker.recordFailure("upstream-a");
@@ -57,6 +57,10 @@ describe("CircuitBreaker", () => {
     await breaker.allow("upstream-a");
     await breaker.recordSuccess("upstream-a");
 
-    expect(transitions).toEqual(["CLOSED:OPEN", "OPEN:HALF_OPEN", "HALF_OPEN:CLOSED"]);
+    expect(transitions).toEqual([
+      "CLOSED:OPEN:upstream-a",
+      "OPEN:HALF_OPEN:upstream-a",
+      "HALF_OPEN:CLOSED:upstream-a"
+    ]);
   });
 });

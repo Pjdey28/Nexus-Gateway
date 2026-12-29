@@ -19,6 +19,7 @@
     { "path": "../../packages/database" },
     { "path": "../../packages/auth" },
     { "path": "../../packages/metrics" },
+    { "path": "../../packages/rabbitmq" },
     { "path": "../../packages/tracing" }
   ]
 }

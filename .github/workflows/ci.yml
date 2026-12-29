@@ -35,12 +35,35 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      rabbitmq:
+        image: rabbitmq:4-management-alpine
+        env:
+          RABBITMQ_DEFAULT_USER: nexus
+          RABBITMQ_DEFAULT_PASS: nexus
+          RABBITMQ_DEFAULT_VHOST: /
+        ports:
+          - 5672:5672
+          - 15672:15672
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
     env:
       DATABASE_URL: postgresql://nexus:nexus@localhost:5432/nexus_gateway
       REDIS_HOST: localhost
       REDIS_PORT: 6379
+      RABBITMQ_HOST: localhost
+      RABBITMQ_PORT: 5672
+      RABBITMQ_USERNAME: nexus
+      RABBITMQ_PASSWORD: nexus
+      RABBITMQ_VHOST: /
+      RABBITMQ_MANAGEMENT_URL: http://localhost:15672
+      RABBITMQ_RETRY_DELAY_MS: 100
+      RABBITMQ_TEST_INTEGRATION: "true"
       ADMIN_API_KEY: ci-administrator-key-000000000000
       API_KEY_PEPPER: ci-api-key-pepper-000000000000000000000000000000
+      DATABASE_TEST_INTEGRATION: "true"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -53,6 +76,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm prisma:generate
       - run: pnpm exec prisma validate
+      - run: pnpm prisma:migrate:deploy
       - run: pnpm build
       - run: pnpm typecheck
       - run: pnpm lint

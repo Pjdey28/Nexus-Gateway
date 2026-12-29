@@ -20,19 +20,27 @@ import { injectTraceHeaders } from "@nexus/tracing";
 import { ERROR_CODES, HTTP_STATUS } from "@nexus/constants";
 import type { HealthResponse } from "@nexus/contracts";
 import { healthQuerySchema } from "@nexus/validators";
-import { checkDatabase, database } from "@nexus/database";
+import {
+  appendOutboxEvent,
+  checkDatabase,
+  database,
+  type DatabaseTransaction
+} from "@nexus/database";
 import { generateApiKey, hashApiKey } from "@nexus/auth";
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import type { GatewayEvent, RabbitMQClient } from "@nexus/rabbitmq";
 
 export interface AppDependencies {
   databaseCheck?: () => Promise<boolean>;
   redisCheck?: () => Promise<boolean>;
+  rabbitCheck?: () => Promise<boolean>;
   apiKeyLookup?: (hash: string) => Promise<ApiKeyLookup | null>;
   redisConsume?: (key: string, limit: number, windowSeconds: number) => Promise<RateLimitResult>;
   routeLookup?: (tenantId: string, publicPath: string) => Promise<GatewayRouteLookup | null>;
   ratePolicyLookup?: (tenantId: string) => Promise<{ requests: number; windowSec: number } | null>;
   circuitBreaker?: CircuitBreaker;
-  analyticsRecorder?: (record: MetricRecord & { tenantId: string }) => Promise<void>;
+  enqueueEvent?: (event: GatewayEvent) => Promise<void>;
+  rabbitmq?: RabbitMQClient;
   metricsBearerToken?: string;
   adminApiKey?: string;
   corsOrigins?: string[];
@@ -161,7 +169,22 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     done();
   });
   corsPlugin(app, allowedOrigins);
-  app.addHook("onSend", (request, reply, payload, done) => {
+  const enqueueGatewayEvent = async (event: GatewayEvent): Promise<void> => {
+    try {
+      if (dependencies.enqueueEvent) {
+        await dependencies.enqueueEvent(event);
+      } else if (env.NODE_ENV !== "test") {
+        await appendOutboxEvent(database, event);
+      }
+    } catch (error) {
+      logger.error(
+        { err: error, eventId: event.id, eventType: event.type },
+        "Could not persist gateway event to the transactional outbox"
+      );
+    }
+  };
+
+  app.addHook("onSend", async (request, reply, payload) => {
     const started = requestStarted.get(request) ?? Date.now();
     const latencyMs = Math.max(0, Date.now() - started);
     const record: MetricRecord & { tenantId?: string } = {
@@ -174,28 +197,40 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     metrics.record(record);
 
     if (request.auth) {
-      const analyticsRecord: MetricRecord & { tenantId: string } = {
+      const occurredAt = new Date().toISOString();
+      const traceparent = request.headers.traceparent;
+      const tracestate = request.headers.tracestate;
+      const requestFields = {
+        id: randomUUID(),
+        occurredAt,
         tenantId: request.auth.tenantId,
+        requestId: request.id,
         method: request.method,
         route: request.routeOptions.url ?? "unmatched",
         statusCode: reply.statusCode,
-        latencyMs
+        latencyMs,
+        ...(typeof traceparent === "string" ? { traceparent } : {}),
+        ...(typeof tracestate === "string" ? { tracestate } : {})
       };
-      if (dependencies.analyticsRecorder) {
-        void dependencies.analyticsRecorder(analyticsRecord).catch(() => undefined);
-      } else if (process.env.NODE_ENV !== "test") {
-        void database.requestLog.create({
-          data: {
-            tenantId: analyticsRecord.tenantId,
-            method: analyticsRecord.method,
-            route: analyticsRecord.route,
-            statusCode: analyticsRecord.statusCode,
-            latencyMs: analyticsRecord.latencyMs
-          }
-        }).catch(() => undefined);
+      if (reply.statusCode === 429) {
+        await enqueueGatewayEvent({
+          id: requestFields.id,
+          type: "rate_limit.exceeded",
+          occurredAt,
+          tenantId: request.auth.tenantId,
+          requestId: request.id,
+          route: requestFields.route,
+          clientId: request.auth.apiKeyId,
+          ...(requestFields.traceparent ? { traceparent: requestFields.traceparent } : {}),
+          ...(requestFields.tracestate ? { tracestate: requestFields.tracestate } : {})
+        });
       }
+      await enqueueGatewayEvent({
+        ...requestFields,
+        type: reply.statusCode >= 400 ? "request.failed" : "request.completed"
+      });
     }
-    done(null, payload);
+    return payload;
   });
   app.addHook("onResponse", (_request, _reply, done) => {
     metrics.requestFinished();
@@ -300,10 +335,14 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     const redisReady = dependencies.redisCheck
       ? await dependencies.redisCheck()
       : true;
+    const rabbitReady = dependencies.rabbitCheck
+      ? await dependencies.rabbitCheck()
+      : true;
     metrics.setDependencyHealth("postgres", databaseReady);
     metrics.setDependencyHealth("redis", redisReady);
+    metrics.setDependencyHealth("rabbitmq", rabbitReady);
 
-    if (!databaseReady || !redisReady) {
+    if (!databaseReady || !redisReady || !rabbitReady) {
       return reply.status(503).send({
         success: false,
         error: {
@@ -311,7 +350,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
           message: "Gateway dependencies are not ready",
           details: {
             database: databaseReady ? "ready" : "unavailable",
-            redis: redisReady ? "ready" : "unavailable"
+            redis: redisReady ? "ready" : "unavailable",
+            rabbitmq: rabbitReady ? "ready" : "unavailable"
           }
         }
       });
@@ -321,7 +361,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       success: true,
       data: {
         database: "ready",
-        redis: "ready"
+        redis: "ready",
+        rabbitmq: "ready"
       }
     };
   });
@@ -381,6 +422,35 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     requestId: request.id,
     ...(details ? { details } : {})
   });
+
+  const recordAdminAudit = async (
+    transaction: DatabaseTransaction,
+    request: import("fastify").FastifyRequest,
+    action: string,
+    resource: string,
+    targetId: string,
+    tenantId: string | null,
+    details?: Record<string, string | number | boolean | string[]>
+  ): Promise<void> => {
+    const auditData = adminAuditData(request, action, resource, targetId, tenantId, details);
+    await transaction.auditLog.create({ data: auditData });
+    const traceparent = request.headers.traceparent;
+    const tracestate = request.headers.tracestate;
+    await appendOutboxEvent(transaction, {
+      id: randomUUID(),
+      type: "audit.action",
+      occurredAt: new Date().toISOString(),
+      actor: auditData.actor,
+      action: auditData.action,
+      resource: auditData.targetType,
+      requestId: auditData.requestId,
+      ...(tenantId ? { tenantId } : {}),
+      ...(targetId ? { targetId } : {}),
+      ...(details ? { details } : {}),
+      ...(typeof traceparent === "string" ? { traceparent } : {}),
+      ...(typeof tracestate === "string" ? { tracestate } : {})
+    });
+  };
 
   const authenticateTenant = async (request: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply): Promise<void> => {
     const header = request.headers["x-api-key"];
@@ -482,6 +552,41 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     }
   };
 
+  app.get("/admin/rabbitmq", {
+    preHandler: authenticateAdmin
+  }, async () => {
+    let queues: Awaited<ReturnType<RabbitMQClient["getQueueMetrics"]>> = [];
+    let managementAvailable = false;
+    if (dependencies.rabbitmq?.isConnected()) {
+      try {
+        queues = await dependencies.rabbitmq.getQueueMetrics();
+        managementAvailable = true;
+      } catch (error) {
+        logger.error({ err: error }, "RabbitMQ queue metrics could not be retrieved");
+      }
+    }
+    const [eventProcessing, pendingOutbox] = await Promise.all([
+      database.processedEvent.aggregate({
+        _sum: { failureCount: true, retryCount: true }
+      }),
+      database.outboxEvent.count({ where: { publishedAt: null } })
+    ]);
+    return {
+      success: true,
+      data: {
+        connection: dependencies.rabbitmq?.isConnected() ? "connected" : "disconnected",
+        managementAvailable,
+        queues,
+        processingFailures: eventProcessing._sum.failureCount ?? 0,
+        retries: eventProcessing._sum.retryCount ?? 0,
+        deadLetterReadyMessages: queues
+          .filter((queue) => queue.name.endsWith(".dead"))
+          .reduce((total, queue) => total + queue.messagesReady, 0),
+        pendingOutbox
+      }
+    };
+  });
+
   app.get("/admin/status", {
     preHandler: authenticateAdmin
   }, async () => ({
@@ -542,11 +647,9 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     try {
       const tenant = await database.$transaction(async (transaction) => {
         const created = await transaction.tenant.create({ data: body });
-        await transaction.auditLog.create({
-          data: adminAuditData(request, "tenant.create", "tenant", created.id, created.id, {
-            name: created.name,
-            slug: created.slug
-          })
+        await recordAdminAudit(transaction, request, "tenant.create", "tenant", created.id, created.id, {
+          name: created.name,
+          slug: created.slug
         });
         return created;
       });
@@ -583,11 +686,9 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         where: { id: current.id },
         data: body
       });
-      await transaction.auditLog.create({
-        data: adminAuditData(request, "tenant.update", "tenant", updated.id, updated.id, {
-          ...(body.name !== undefined ? { name: body.name } : {}),
-          ...(body.active !== undefined ? { active: body.active } : {})
-        })
+      await recordAdminAudit(transaction, request, "tenant.update", "tenant", updated.id, updated.id, {
+        ...(body.name !== undefined ? { name: body.name } : {}),
+        ...(body.active !== undefined ? { active: body.active } : {})
       });
       return updated;
     });
@@ -645,11 +746,9 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
           expiresAt: body.expiresAt ? new Date(body.expiresAt) : null
         }
       });
-      await transaction.auditLog.create({
-        data: adminAuditData(request, "api_key.create", "api_key", key.id, tenant.id, {
-          prefix: key.prefix,
-          ...(key.name ? { name: key.name } : {})
-        })
+      await recordAdminAudit(transaction, request, "api_key.create", "api_key", key.id, tenant.id, {
+        prefix: key.prefix,
+        ...(key.name ? { name: key.name } : {})
       });
       return key;
     });
@@ -709,10 +808,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         where: { id: key.id },
         data: { revokedAt: key.revokedAt ?? new Date() }
       });
-      await transaction.auditLog.create({
-        data: adminAuditData(request, "api_key.revoke", "api_key", updated.id, updated.tenantId, {
-          prefix: updated.prefix
-        })
+      await recordAdminAudit(transaction, request, "api_key.revoke", "api_key", updated.id, updated.tenantId, {
+        prefix: updated.prefix
       });
       return updated;
     });
@@ -811,10 +908,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       const created = await transaction.upstreamService.create({
         data: { tenantId: tenant.id, ...body }
       });
-      await transaction.auditLog.create({
-        data: adminAuditData(request, "upstream.create", "upstream", created.id, tenant.id, {
-          name: created.name
-        })
+      await recordAdminAudit(transaction, request, "upstream.create", "upstream", created.id, tenant.id, {
+        name: created.name
       });
       return created;
     });
@@ -916,12 +1011,15 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         : await transaction.rateLimitPolicy.create({
             data: { tenantId: tenant.id, name: "default", ...body }
           });
-      await transaction.auditLog.create({
-        data: adminAuditData(request, "rate_limit.update", "rate_limit_policy", updated.id, tenant.id, {
-          requests: updated.requests,
-          windowSec: updated.windowSec
-        })
-      });
+      await recordAdminAudit(
+        transaction,
+        request,
+        "rate_limit.update",
+        "rate_limit_policy",
+        updated.id,
+        tenant.id,
+        { requests: updated.requests, windowSec: updated.windowSec }
+      );
       return updated;
     });
     return { success: true, data: policy };
@@ -972,11 +1070,9 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
           upstreamIds
         }
       });
-      await transaction.auditLog.create({
-        data: adminAuditData(request, "route.create", "route", created.id, tenant.id, {
-          name: created.name,
-          methods: created.methods
-        })
+      await recordAdminAudit(transaction, request, "route.create", "route", created.id, tenant.id, {
+        name: created.name,
+        methods: created.methods
       });
       return created;
     });
@@ -1140,6 +1236,27 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     target.search = incoming.search;
 
     const upstreamStarted = Date.now();
+    const enqueueUpstreamFailure = (errorCode?: string): void => {
+      if (!request.auth) {
+        return;
+      }
+      void enqueueGatewayEvent({
+        id: randomUUID(),
+        type: "upstream.failure",
+        occurredAt: new Date().toISOString(),
+        tenantId: request.auth.tenantId,
+        requestId: request.id,
+        route: route.publicPath,
+        serviceId: selected.id,
+        ...(errorCode ? { errorCode } : {}),
+        ...(typeof request.headers.traceparent === "string"
+          ? { traceparent: request.headers.traceparent }
+          : {}),
+        ...(typeof request.headers.tracestate === "string"
+          ? { tracestate: request.headers.tracestate }
+          : {})
+      });
+    };
     return reply.from(target.toString(), {
       rewriteRequestHeaders: (_originalRequest, headers) => {
         const safe = { ...headers };
@@ -1161,6 +1278,9 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       onResponse: (_originalRequest, upstreamReply, response) => {
         const failed = response.statusCode >= 500;
         metrics.recordUpstreamResponse(Date.now() - upstreamStarted, failed);
+        if (failed) {
+          enqueueUpstreamFailure(String(response.statusCode));
+        }
         if (dependencies.circuitBreaker) {
           if (failed) {
             void dependencies.circuitBreaker.recordFailure(selected.id).catch((error: unknown) => {
@@ -1176,6 +1296,11 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       },
       onError: (response, error) => {
         metrics.recordUpstreamResponse(Date.now() - upstreamStarted, true);
+        const errorCode =
+          typeof error.error === "object" && error.error && "code" in error.error
+            ? String(error.error.code)
+            : "UPSTREAM_UNAVAILABLE";
+        enqueueUpstreamFailure(errorCode);
         if (dependencies.circuitBreaker) {
           void dependencies.circuitBreaker.recordFailure(selected.id).catch((failure: unknown) => {
             logger.error({ err: failure }, "Failed to record upstream circuit failure");
@@ -1187,10 +1312,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
             code: "BAD_GATEWAY",
             message: "Upstream request failed",
             details: {
-              reason:
-                typeof error.error === "object" && error.error && "code" in error.error
-                  ? String(error.error.code)
-                  : "UPSTREAM_UNAVAILABLE"
+              reason: errorCode
             }
           }
         });
