@@ -5,6 +5,9 @@
       "path": "./apps/gateway"
     },
     {
+      "path": "./apps/worker"
+    },
+    {
       "path": "./packages/logger"
     },
     {
@@ -33,6 +36,9 @@
     },
     {
       "path": "./packages/metrics"
+    },
+    {
+      "path": "./packages/rabbitmq"
     }
   ]
 }
