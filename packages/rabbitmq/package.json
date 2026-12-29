@@ -1,0 +1,24 @@
+{
+  "name": "@nexus/rabbitmq",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsup src/index.ts --format esm --clean && tsc --emitDeclarationOnly --declaration --composite false --incremental false",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src --ext .ts",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "amqp-connection-manager": "^5.0.1",
+    "amqplib": "^2.4.5",
+    "@opentelemetry/api": "1.10.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "dotenv": "^17.2.2",
+    "vitest": "^3.2.4"
+  }
+}

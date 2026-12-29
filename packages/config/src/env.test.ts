@@ -25,6 +25,17 @@ describe("parseEnvironment", () => {
     ).toThrow("DATABASE_URL is required in production");
   });
 
+  it("allows the production worker to run without gateway-only secrets", () => {
+    const config = parseEnvironment({
+      NODE_ENV: "production",
+      SERVICE_ROLE: "worker",
+      DATABASE_URL: "postgresql://user:test-only@db.example.com/nexus",
+      RABBITMQ_PASSWORD: "test-only"
+    });
+
+    expect(config.SERVICE_ROLE).toBe("worker");
+  });
+
   it("parses Redis TLS as a boolean", () => {
     expect(parseEnvironment({ REDIS_TLS: "true" }).REDIS_TLS).toBe(true);
   });

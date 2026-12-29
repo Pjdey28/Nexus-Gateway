@@ -6,6 +6,7 @@ dotenv.config();
 const EnvironmentSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
+    SERVICE_ROLE: z.enum(["gateway", "worker"]).default("gateway"),
     PORT: z.coerce.number().int().positive().max(65535).default(3000),
     HOST: z.string().trim().min(1).default("0.0.0.0"),
     LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
@@ -14,6 +15,23 @@ const EnvironmentSchema = z
     REDIS_PORT: z.coerce.number().int().positive().max(65535).default(6379),
     REDIS_PASSWORD: z.string().optional(),
     REDIS_CONNECT_TIMEOUT_MS: z.coerce.number().int().positive().max(120000).default(5000),
+    RABBITMQ_HOST: z.string().trim().min(1).default("127.0.0.1"),
+    RABBITMQ_PORT: z.coerce.number().int().positive().max(65535).default(5672),
+    RABBITMQ_TLS: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    RABBITMQ_USERNAME: z.string().trim().min(1).default("nexus"),
+    RABBITMQ_PASSWORD: z.string().default(""),
+    RABBITMQ_VHOST: z.string().trim().min(1).default("/"),
+    RABBITMQ_MANAGEMENT_URL: z.string().url().default("http://127.0.0.1:15672"),
+    RABBITMQ_HEARTBEAT_SECONDS: z.coerce.number().int().positive().max(120).default(30),
+    RABBITMQ_RECONNECT_SECONDS: z.coerce.number().int().positive().max(120).default(5),
+    RABBITMQ_RETRY_DELAY_MS: z.coerce.number().int().positive().max(3600000).default(5000),
+    RABBITMQ_MAX_ATTEMPTS: z.coerce.number().int().positive().max(20).default(5),
+    RABBITMQ_PREFETCH: z.coerce.number().int().positive().max(1000).default(20),
+    RABBITMQ_CONNECT_TIMEOUT_MS: z.coerce.number().int().positive().max(120000).default(3000),
+    WORKER_POLL_INTERVAL_MS: z.coerce.number().int().positive().max(60000).default(1000),
     OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().optional(),
     OTEL_SERVICE_NAME: z.string().trim().min(1).default("nexus-gateway"),
     ADMIN_API_KEY: z.string().trim().min(16).optional(),
@@ -53,18 +71,25 @@ const EnvironmentSchema = z
         message: "DATABASE_URL is required in production"
       });
     }
-    if (value.NODE_ENV === "production" && !value.ADMIN_API_KEY) {
+    if (value.NODE_ENV === "production" && value.SERVICE_ROLE === "gateway" && !value.ADMIN_API_KEY) {
       context.addIssue({
         code: "custom",
         path: ["ADMIN_API_KEY"],
         message: "ADMIN_API_KEY is required in production"
       });
     }
-    if (value.NODE_ENV === "production" && !value.API_KEY_PEPPER) {
+    if (value.NODE_ENV === "production" && value.SERVICE_ROLE === "gateway" && !value.API_KEY_PEPPER) {
       context.addIssue({
         code: "custom",
         path: ["API_KEY_PEPPER"],
         message: "API_KEY_PEPPER is required in production"
+      });
+    }
+    if (value.NODE_ENV === "production" && !value.RABBITMQ_PASSWORD) {
+      context.addIssue({
+        code: "custom",
+        path: ["RABBITMQ_PASSWORD"],
+        message: "RABBITMQ_PASSWORD is required in production"
       });
     }
 
@@ -103,6 +128,7 @@ export function parseEnvironment(input: NodeJS.ProcessEnv = process.env): Enviro
 
 export interface Environment {
   NODE_ENV: "development" | "test" | "production";
+  SERVICE_ROLE: "gateway" | "worker";
   PORT: number;
   HOST: string;
   LOG_LEVEL: "fatal" | "error" | "warn" | "info" | "debug" | "trace";
@@ -111,6 +137,20 @@ export interface Environment {
   REDIS_PORT: number;
   REDIS_PASSWORD?: string;
   REDIS_CONNECT_TIMEOUT_MS: number;
+  RABBITMQ_HOST: string;
+  RABBITMQ_PORT: number;
+  RABBITMQ_TLS: boolean;
+  RABBITMQ_USERNAME: string;
+  RABBITMQ_PASSWORD: string;
+  RABBITMQ_VHOST: string;
+  RABBITMQ_MANAGEMENT_URL: string;
+  RABBITMQ_HEARTBEAT_SECONDS: number;
+  RABBITMQ_RECONNECT_SECONDS: number;
+  RABBITMQ_RETRY_DELAY_MS: number;
+  RABBITMQ_MAX_ATTEMPTS: number;
+  RABBITMQ_PREFETCH: number;
+  RABBITMQ_CONNECT_TIMEOUT_MS: number;
+  WORKER_POLL_INTERVAL_MS: number;
   OTEL_EXPORTER_OTLP_ENDPOINT?: string;
   OTEL_SERVICE_NAME: string;
   ADMIN_API_KEY?: string;
