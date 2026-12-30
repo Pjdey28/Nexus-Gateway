@@ -11,6 +11,7 @@ import {
   ClipboardList,
   Clock3,
   Copy,
+  FileText,
   Gauge,
   KeyRound,
   LayoutDashboard,
@@ -38,6 +39,7 @@ type Page =
   | "keys"
   | "routing"
   | "analytics"
+  | "logs"
   | "guardrails"
   | "rabbitmq"
   | "audit";
@@ -182,6 +184,7 @@ const navigation: { id: Page; label: string; icon: typeof LayoutDashboard }[] = 
   { id: "keys", label: "API keys", icon: KeyRound },
   { id: "routing", label: "Routing", icon: RouteIcon },
   { id: "analytics", label: "Analytics", icon: BarChart3 },
+  { id: "logs", label: "Gateway logs", icon: FileText },
   { id: "guardrails", label: "Limits & resilience", icon: Shield },
   { id: "rabbitmq", label: "RabbitMQ", icon: Activity },
   { id: "audit", label: "Audit log", icon: ClipboardList },
@@ -215,6 +218,11 @@ const pageCopy: Record<Page, { eyebrow: string; title: string; description: stri
     eyebrow: "Observability",
     title: "Request analytics",
     description: "Review persisted tenant traffic and inspect the latest request outcomes.",
+  },
+  logs: {
+    eyebrow: "Observability",
+    title: "Gateway logs",
+    description: "Inspect recent persisted request outcomes and filter failures in real time.",
   },
   guardrails: {
     eyebrow: "Reliability",
@@ -313,6 +321,8 @@ function App() {
   const [routes, setRoutes] = useState<GatewayRoute[]>([]);
   const [analytics, setAnalytics] = useState<Analytics | null>(null);
   const [logs, setLogs] = useState<RequestLog[]>([]);
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState("");
   const [rateLimit, setRateLimit] = useState<RateLimitPolicy | null>(null);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [auditNextCursor, setAuditNextCursor] = useState<string | null>(null);
@@ -370,12 +380,57 @@ function App() {
     }
   }, [adminKey]);
 
+  const loadRequestLogs = useCallback(async () => {
+    if (!activeTenantId || !adminKey) return;
+    setLogsLoading(true);
+    setLogsError("");
+    try {
+      setLogs(await request<RequestLog[]>(
+        `/admin/tenants/${encodeURIComponent(activeTenantId)}/request-logs`,
+        adminKey,
+      ));
+    } catch (error) {
+      setLogsError(error instanceof Error ? error.message : "Gateway logs could not be loaded.");
+    } finally {
+      setLogsLoading(false);
+    }
+  }, [activeTenantId, adminKey]);
+
   useEffect(() => {
     if (!connected || page !== "rabbitmq") return;
     void loadRabbitMQ();
     const timer = window.setInterval(() => void loadRabbitMQ(), 10_000);
     return () => window.clearInterval(timer);
   }, [connected, loadRabbitMQ, page]);
+
+  useEffect(() => {
+    if (!connected || page !== "logs" || !activeTenantId) return;
+    void loadRequestLogs();
+    const timer = window.setInterval(() => void loadRequestLogs(), 10_000);
+    return () => window.clearInterval(timer);
+  }, [activeTenantId, connected, loadRequestLogs, page]);
+
+  useEffect(() => {
+    if (!connected || page !== "overview") return;
+    const refreshLiveMetrics = async () => {
+      try {
+        const [nextMetrics, nextReadiness] = await Promise.all([
+          request<Metrics>("/metrics", adminKey),
+          request<Readiness>("/ready", adminKey),
+        ]);
+        setMetrics(nextMetrics);
+        setReadiness(nextReadiness);
+      } catch {
+        setNotice({
+          tone: "warning",
+          title: "Live metrics are temporarily unavailable",
+          detail: "The dashboard will retry automatically.",
+        });
+      }
+    };
+    const timer = window.setInterval(() => void refreshLiveMetrics(), 10_000);
+    return () => window.clearInterval(timer);
+  }, [adminKey, connected, page]);
 
   const refresh = useCallback(
     async (key = adminKey, tenantId = activeTenantId) => {
@@ -776,6 +831,16 @@ function App() {
           className="mobile-backdrop"
           aria-label="Close navigation"
           onClick={() => setMobileNavOpen(false)}
+        />
+      )}
+      {page === "logs" && (
+        <GatewayLogsPage
+          tenant={selectedTenant}
+          logs={logs}
+          loading={logsLoading}
+          error={logsError}
+          onRefresh={() => void loadRequestLogs()}
+          onGoTenants={() => setPage("tenants")}
         />
       )}
       {page === "rabbitmq" && (
@@ -2098,6 +2163,117 @@ function AnalyticsPage({
         )}
       </Panel>
     </>
+  );
+}
+
+function GatewayLogsPage({
+  tenant,
+  logs,
+  loading,
+  error,
+  onRefresh,
+  onGoTenants,
+}: {
+  tenant: Tenant | undefined;
+  logs: RequestLog[];
+  loading: boolean;
+  error: string;
+  onRefresh: () => void;
+  onGoTenants: () => void;
+}) {
+  const [search, setSearch] = useState("");
+  const [outcome, setOutcome] = useState<"all" | "successful" | "failed">("all");
+
+  if (!tenant) {
+    return <TenantRequired feature="Gateway request logs" onGoTenants={onGoTenants} />;
+  }
+
+  const normalizedSearch = search.trim().toLowerCase();
+  const filtered = logs.filter((log) => {
+    const matchesText = !normalizedSearch ||
+      `${log.method} ${log.route} ${log.statusCode}`.toLowerCase().includes(normalizedSearch);
+    const matchesOutcome = outcome === "all" ||
+      (outcome === "failed" ? log.statusCode >= 400 : log.statusCode < 400);
+    return matchesText && matchesOutcome;
+  });
+  const successful = logs.filter((log) => log.statusCode < 400).length;
+  const failed = logs.length - successful;
+
+  return (
+    <div className="space-y-5">
+      <div className="grid gap-3 md:grid-cols-3">
+        <MetricCard
+          label="Recent requests"
+          value={compactNumber(logs.length)}
+          detail="Most recent persisted records"
+          icon={Activity}
+          tone="blue"
+        />
+        <MetricCard
+          label="Successful"
+          value={compactNumber(successful)}
+          detail="2xx and 3xx responses"
+          icon={Check}
+          tone="green"
+        />
+        <MetricCard
+          label="Failed"
+          value={compactNumber(failed)}
+          detail="4xx and 5xx responses"
+          icon={AlertTriangle}
+          tone={failed ? "amber" : "slate"}
+        />
+      </div>
+      <Panel
+        title="Gateway request log"
+        subtitle={`${tenant.name} · latest ${logs.length} persisted requests`}
+        className="space-y-4"
+        action={
+          <button className="button button-secondary" onClick={onRefresh} disabled={loading}>
+            <RefreshCw size={15} className={loading ? "spin" : ""} />
+            {loading ? "Refreshing" : "Refresh"}
+          </button>
+        }
+      >
+        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+          <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-500">
+            <Search size={16} aria-hidden="true" />
+            <input
+              aria-label="Search gateway logs"
+              className="min-w-0 flex-1 border-0 bg-transparent text-sm text-slate-800 outline-none"
+              placeholder="Search method, route, or status"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+          </label>
+          <select
+            aria-label="Filter request outcome"
+            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700"
+            value={outcome}
+            onChange={(event) => setOutcome(event.target.value as typeof outcome)}
+          >
+            <option value="all">All outcomes</option>
+            <option value="successful">Successful</option>
+            <option value="failed">Failed</option>
+          </select>
+        </div>
+        {error && <div className="notice notice-bad" role="alert">{error}</div>}
+        {filtered.length ? (
+          <RequestTable logs={filtered} />
+        ) : (
+          <EmptyState
+            icon={FileText}
+            title={logs.length ? "No matching requests" : "No request records yet"}
+            detail={logs.length
+              ? "Try changing the search or outcome filter."
+              : "Requests appear here after traffic passes through a configured route."}
+          />
+        )}
+        <div className="inline-note">
+          <Activity size={15} /> Refreshes automatically every 10 seconds while this page is open.
+        </div>
+      </Panel>
+    </div>
   );
 }
 
