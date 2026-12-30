@@ -1076,6 +1076,44 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     return reply.status(201).send({ success: true, data: upstream });
   });
 
+  app.patch("/admin/tenants/:tenantId/upstreams/:upstreamId", {
+    preHandler: requireAdminPermission("configure")
+  }, async (request, reply) => {
+    const params = z.object({
+      tenantId: z.string().min(1),
+      upstreamId: z.string().min(1)
+    }).parse(request.params);
+    const body = z.object({
+      weight: z.number().int().positive().max(100)
+    }).strict().parse(request.body);
+    const upstream = await database.upstreamService.findFirst({
+      where: { id: params.upstreamId, tenantId: params.tenantId }
+    });
+    if (!upstream) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Upstream not found" }
+      });
+    }
+    const updated = await database.$transaction(async (transaction) => {
+      const result = await transaction.upstreamService.update({
+        where: { id: upstream.id },
+        data: { weight: body.weight }
+      });
+      await recordAdminAudit(
+        transaction,
+        request,
+        "upstream.weight.update",
+        "upstream",
+        result.id,
+        result.tenantId,
+        { previousWeight: upstream.weight, weight: result.weight }
+      );
+      return result;
+    });
+    return { success: true, data: updated };
+  });
+
   app.get("/admin/tenants/:tenantId/upstreams", {
     preHandler: requireAdminPermission("read")
   }, async (request, reply) => {
@@ -1196,6 +1234,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       balancingStrategy: z.enum([
         "ROUND_ROBIN",
         "WEIGHTED_ROUND_ROBIN",
+        "CANARY",
         "LEAST_CONNECTIONS",
         "STICKY_SESSION"
       ])
@@ -1477,6 +1516,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       (route.balancingStrategy === "LEAST_CONNECTIONS"
       ? selectLeastConnections(available)
       : route.balancingStrategy === "WEIGHTED_ROUND_ROBIN" ||
+          route.balancingStrategy === "CANARY" ||
           available.some((candidate) => (candidate.weight ?? 1) > 1)
         ? selectWeightedRoundRobin(routeKey, available)
         : selectRoundRobin(routeKey, available));

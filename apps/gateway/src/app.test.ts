@@ -821,6 +821,71 @@ describe("gateway HTTP integration", () => {
     }
   }, 15000);
 
+  it("routes canary traffic according to configured upstream weights", async () => {
+    const requestCounts = [0, 0];
+    const upstreams = requestCounts.map((_, index) => createServer((_request, response) => {
+      requestCounts[index] += 1;
+      response.end(String(index));
+    }));
+    await Promise.all(upstreams.map((server) =>
+      new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    ));
+    const ports = upstreams.map((server) => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("Canary test upstream did not bind");
+      }
+      return address.port;
+    });
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-canary",
+        tenantId: "tenant-canary",
+        tenant: { id: "tenant-canary", slug: "tenant-canary", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => ({
+        allowed: true,
+        count: 1,
+        remaining: 99,
+        resetSeconds: 60
+      }),
+      ratePolicyLookup: async () => null,
+      routeLookup: async () => ({
+        publicPath: "/canary",
+        methods: ["GET"],
+        balancingStrategy: "CANARY",
+        upstream: null,
+        upstreams: ports.map((port, index) => ({
+          id: `canary-${index}`,
+          baseUrl: `http://127.0.0.1:${port}`,
+          timeoutMs: 5000,
+          healthy: true,
+          weight: index === 0 ? 3 : 1
+        }))
+      })
+    });
+    try {
+      for (let request = 0; request < 8; request += 1) {
+        const response = await app.inject({
+          method: "GET",
+          url: "/canary",
+          headers: { "x-api-key": "ngw_live_test" }
+        });
+        expect(response.statusCode).toBe(200);
+      }
+      expect(requestCounts).toEqual([6, 2]);
+    } finally {
+      await app.close();
+      await Promise.all(upstreams.map((server) =>
+        new Promise<void>((resolve, reject) => {
+          server.close((error) => error ? reject(error) : resolve());
+        })
+      ));
+    }
+  }, 15000);
+
   it("returns 400 when required body data is missing", async () => {
     const app = createApp();
     app.post(
