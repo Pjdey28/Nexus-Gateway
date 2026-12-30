@@ -513,6 +513,8 @@ describe("gateway HTTP integration", () => {
           url: request.url,
           apiKey: request.headers["x-api-key"] ?? null,
           adminKey: request.headers["x-admin-key"] ?? null,
+          message: "transformed",
+          secret: "hidden",
           body
         }));
       });
@@ -541,6 +543,11 @@ describe("gateway HTTP integration", () => {
       routeLookup: async () => ({
         publicPath: "/echo",
         methods: ["GET"],
+        responseTransform: {
+          removeHeaders: [],
+          removeFields: ["secret"],
+          renameFields: { message: "title" }
+        },
         upstream: {
           baseUrl: `http://127.0.0.1:${address.port}`,
           timeoutMs: 5000,
@@ -561,6 +568,9 @@ describe("gateway HTTP integration", () => {
     expect(response.json().url).toBe("/echo?value=hello");
     expect(response.json().apiKey).toBeNull();
     expect(response.json().adminKey).toBeNull();
+    expect(response.json().title).toBe("transformed");
+    expect(response.json().message).toBeUndefined();
+    expect(response.json().secret).toBeUndefined();
     await app.close();
     await new Promise<void>((resolve, reject) => {
       upstream.close((error) => error ? reject(error) : resolve());

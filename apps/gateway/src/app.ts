@@ -41,6 +41,11 @@ import {
 } from "@nexus/auth";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { GatewayEvent, RabbitMQClient } from "@nexus/rabbitmq";
+import {
+  ResponseTransformSchema,
+  transformJsonResponse,
+  type ResponseTransform
+} from "./proxy/response-transform.js";
 
 export interface AppDependencies {
   databaseCheck?: () => Promise<boolean>;
@@ -71,6 +76,7 @@ export interface GatewayRouteLookup {
   publicPath: string;
   methods: string[];
   balancingStrategy?: string;
+  responseTransform?: ResponseTransform | null;
   upstreamIds?: string[];
   upstream: { id?: string; baseUrl: string; timeoutMs: number; healthy: boolean; weight?: number } | null;
   upstreams?: LoadBalancingTarget[];
@@ -1099,6 +1105,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       methods: z.array(z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])).min(1),
       balancingStrategy: z.enum(["ROUND_ROBIN", "WEIGHTED_ROUND_ROBIN", "LEAST_CONNECTIONS"])
         .default("ROUND_ROBIN"),
+      responseTransform: ResponseTransformSchema.optional(),
       upstreamId: z.string().min(1).optional(),
       upstreamIds: z.array(z.string().min(1)).optional()
     }).parse(request.body);
@@ -1133,6 +1140,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
           publicPath: body.publicPath,
           methods: body.methods,
           balancingStrategy: body.balancingStrategy,
+          ...(body.responseTransform ? { responseTransform: body.responseTransform } : {}),
           upstreamId: upstreamIds[0],
           upstreamIds
         }
@@ -1218,6 +1226,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       publicPath: string;
       methods: string[];
       balancingStrategy?: string;
+      responseTransform?: unknown;
       upstreamIds?: string[];
       upstream: { id?: string; baseUrl: string; timeoutMs: number; healthy: boolean; weight?: number } | null;
       upstreams?: LoadBalancingTarget[];
@@ -1323,6 +1332,9 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     target.search = incoming.search;
 
     const upstreamStarted = Date.now();
+    const responseTransform = route.responseTransform
+      ? ResponseTransformSchema.parse(route.responseTransform)
+      : undefined;
     const releaseConnection = route.balancingStrategy === "LEAST_CONNECTIONS"
       ? trackUpstreamConnection(selected.id)
       : undefined;
@@ -1373,9 +1385,29 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         delete safe.te;
         delete safe.trailer;
         delete safe.upgrade;
+        if (
+          Object.keys(responseTransform?.renameFields ?? {}).length ||
+          responseTransform?.removeFields.length
+        ) {
+          delete safe["accept-encoding"];
+        }
         return injectTraceHeaders(safe);
       },
       timeout: selected.timeoutMs,
+      rewriteHeaders: (headers) => {
+        const safe = { ...headers };
+        for (const name of responseTransform?.removeHeaders ?? []) {
+          delete safe[name.toLowerCase()];
+        }
+        if (
+          Object.keys(responseTransform?.renameFields ?? {}).length ||
+          responseTransform?.removeFields.length
+        ) {
+          delete safe["content-length"];
+          delete safe["content-encoding"];
+        }
+        return safe;
+      },
       onResponse: (_originalRequest, upstreamReply, response) => {
         const failed = response.statusCode >= 500;
         metrics.recordUpstreamResponse(Date.now() - upstreamStarted, failed);
@@ -1393,7 +1425,64 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
             });
           }
         }
-        upstreamReply.send(response.stream);
+        if (!responseTransform ||
+          (!Object.keys(responseTransform.renameFields).length &&
+            !responseTransform.removeFields.length)) {
+          upstreamReply.send(response.stream);
+          return;
+        }
+        const contentType = response.headers["content-type"];
+        if (typeof contentType !== "string" || !contentType.includes("application/json")) {
+          upstreamReply.code(502).send({
+            success: false,
+            error: { code: "BAD_GATEWAY", message: "Response transformation requires JSON" }
+          });
+          response.stream.destroy();
+          return;
+        }
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        let transformationFailed = false;
+        response.stream.on("data", (chunk: Buffer | string) => {
+          const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += bytes.byteLength;
+          if (totalBytes > 1_048_576) {
+            transformationFailed = true;
+            response.stream.destroy();
+            upstreamReply.code(502).send({
+              success: false,
+              error: { code: "BAD_GATEWAY", message: "Response exceeds transformation size limit" }
+            });
+            return;
+          }
+          chunks.push(bytes);
+        });
+        response.stream.once("error", (error: Error) => {
+          if (!transformationFailed) {
+            logger.error({ err: error, requestId: request.id }, "Failed reading response for transformation");
+            upstreamReply.code(502).send({
+              success: false,
+              error: { code: "BAD_GATEWAY", message: "Could not transform upstream response" }
+            });
+          }
+        });
+        response.stream.once("end", () => {
+          if (transformationFailed) {
+            return;
+          }
+          try {
+            upstreamReply.send(transformJsonResponse(
+              Buffer.concat(chunks).toString("utf8"),
+              responseTransform
+            ));
+          } catch (error) {
+            logger.warn({ err: error, requestId: request.id }, "Upstream response transformation failed");
+            upstreamReply.code(502).send({
+              success: false,
+              error: { code: "BAD_GATEWAY", message: "Could not transform upstream response" }
+            });
+          }
+        });
       },
       onError: (response, error) => {
         metrics.recordUpstreamResponse(Date.now() - upstreamStarted, true);
