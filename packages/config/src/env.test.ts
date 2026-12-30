@@ -72,4 +72,30 @@ describe("parseEnvironment", () => {
     });
     expect(config.JWT_TENANT_CLAIM).toBe("tenant_id");
   });
+
+  it("accepts OIDC discovery settings and rejects conflicting JWT configuration", () => {
+    const config = parseEnvironment({
+      OIDC_DISCOVERY_URL: "https://issuer.example/.well-known/openid-configuration",
+      OIDC_AUDIENCE: "nexus-gateway"
+    });
+    expect(config.OIDC_AUDIENCE).toBe("nexus-gateway");
+    expect(() => parseEnvironment({
+      OIDC_DISCOVERY_URL: "https://issuer.example/.well-known/openid-configuration"
+    })).toThrow("must be configured together");
+    expect(() => parseEnvironment({
+      OIDC_DISCOVERY_URL: "https://issuer.example/.well-known/openid-configuration",
+      OIDC_AUDIENCE: "nexus-gateway",
+      JWT_JWKS_URL: "https://issuer.example/keys",
+      JWT_ISSUER: "https://issuer.example",
+      JWT_AUDIENCE: "nexus-gateway"
+    })).toThrow("Configure either OIDC discovery or explicit JWT JWKS settings");
+    expect(() => parseEnvironment({
+      NODE_ENV: "production",
+      SERVICE_ROLE: "worker",
+      DATABASE_URL: "postgresql://user:test-only@db.example.com/nexus",
+      RABBITMQ_PASSWORD: "test-only",
+      OIDC_DISCOVERY_URL: "http://issuer.example/.well-known/openid-configuration",
+      OIDC_AUDIENCE: "nexus-gateway"
+    })).toThrow("OIDC_DISCOVERY_URL must use HTTPS in production");
+  });
 });

@@ -40,6 +40,8 @@ const EnvironmentSchema = z
     JWT_ISSUER: z.string().url().optional(),
     JWT_AUDIENCE: z.string().trim().min(1).optional(),
     JWT_TENANT_CLAIM: z.string().trim().min(1).default("tenant_id"),
+    OIDC_DISCOVERY_URL: z.string().url().optional(),
+    OIDC_AUDIENCE: z.string().trim().min(1).optional(),
     CORS_ORIGINS: z.string().default("").transform((value) =>
       value.split(",").map((origin) => origin.trim()).filter(Boolean)
     ),
@@ -55,6 +57,20 @@ const EnvironmentSchema = z
         code: "custom",
         path: ["JWT_JWKS_URL"],
         message: "JWT_JWKS_URL, JWT_ISSUER, and JWT_AUDIENCE must be configured together"
+      });
+    }
+    if (Boolean(value.OIDC_DISCOVERY_URL) !== Boolean(value.OIDC_AUDIENCE)) {
+      context.addIssue({
+        code: "custom",
+        path: ["OIDC_DISCOVERY_URL"],
+        message: "OIDC_DISCOVERY_URL and OIDC_AUDIENCE must be configured together"
+      });
+    }
+    if (value.OIDC_DISCOVERY_URL && jwtSettings.some(Boolean)) {
+      context.addIssue({
+        code: "custom",
+        path: ["OIDC_DISCOVERY_URL"],
+        message: "Configure either OIDC discovery or explicit JWT JWKS settings, not both"
       });
     }
     for (const origin of value.CORS_ORIGINS) {
@@ -103,6 +119,21 @@ const EnvironmentSchema = z
         path: ["RABBITMQ_PASSWORD"],
         message: "RABBITMQ_PASSWORD is required in production"
       });
+    }
+    if (value.NODE_ENV === "production") {
+      for (const [key, configuredUrl] of [
+        ["JWT_JWKS_URL", value.JWT_JWKS_URL],
+        ["JWT_ISSUER", value.JWT_ISSUER],
+        ["OIDC_DISCOVERY_URL", value.OIDC_DISCOVERY_URL]
+      ] as const) {
+        if (configuredUrl && new URL(configuredUrl).protocol !== "https:") {
+          context.addIssue({
+            code: "custom",
+            path: [key],
+            message: `${key} must use HTTPS in production`
+          });
+        }
+      }
     }
 
     if (value.DATABASE_URL) {
@@ -171,6 +202,8 @@ export interface Environment {
   JWT_ISSUER?: string;
   JWT_AUDIENCE?: string;
   JWT_TENANT_CLAIM: string;
+  OIDC_DISCOVERY_URL?: string;
+  OIDC_AUDIENCE?: string;
   CORS_ORIGINS: string[];
   REDIS_TLS: boolean;
 }

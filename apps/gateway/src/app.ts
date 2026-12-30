@@ -33,6 +33,7 @@ import {
   type DatabaseTransaction
 } from "@nexus/database";
 import {
+  createOidcTenantJwtVerifier,
   createRemoteTenantJwtVerifier,
   generateApiKey,
   hashApiKey,
@@ -143,7 +144,13 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
 
   const adminApiKey = dependencies.adminApiKey ?? env.ADMIN_API_KEY;
   const jwtVerifier = dependencies.jwtVerifier ??
-    (env.JWT_JWKS_URL && env.JWT_ISSUER && env.JWT_AUDIENCE
+    (env.OIDC_DISCOVERY_URL && env.OIDC_AUDIENCE
+      ? createOidcTenantJwtVerifier(
+          new URL(env.OIDC_DISCOVERY_URL),
+          env.OIDC_AUDIENCE,
+          env.JWT_TENANT_CLAIM
+        )
+      : env.JWT_JWKS_URL && env.JWT_ISSUER && env.JWT_AUDIENCE
       ? createRemoteTenantJwtVerifier(
           new URL(env.JWT_JWKS_URL),
           env.JWT_ISSUER,
@@ -487,26 +494,30 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       ? authorization.slice("Bearer ".length)
       : undefined;
     if (!secret && bearerToken && jwtVerifier) {
+      let claims: Awaited<ReturnType<TenantJwtVerifier>>;
       try {
-        const claims = await jwtVerifier(bearerToken);
-        const tenant = dependencies.jwtTenantLookup
-          ? await dependencies.jwtTenantLookup(claims.tenantId)
-          : await database.tenant.findUnique({ where: { id: claims.tenantId } });
-        if (!tenant || !tenant.active) {
-          throw new Error("JWT tenant is missing or inactive");
-        }
-        request.auth = {
-          tenantId: tenant.id,
-          tenantSlug: tenant.slug,
-          apiKeyId: `jwt:${claims.subject}`
-        };
-        return;
+        claims = await jwtVerifier(bearerToken);
       } catch {
         return reply.status(401).send({
           success: false,
           error: { code: "UNAUTHORIZED", message: "Invalid or inactive bearer token" }
         });
       }
+      const tenant = dependencies.jwtTenantLookup
+        ? await dependencies.jwtTenantLookup(claims.tenantId)
+        : await database.tenant.findUnique({ where: { id: claims.tenantId } });
+      if (!tenant || !tenant.active) {
+        return reply.status(401).send({
+          success: false,
+          error: { code: "UNAUTHORIZED", message: "Invalid or inactive bearer token" }
+        });
+      }
+      request.auth = {
+        tenantId: tenant.id,
+        tenantSlug: tenant.slug,
+        apiKeyId: `jwt:${claims.subject}`
+      };
+      return;
     }
     if (!secret) {
       return reply.status(401).send({
