@@ -91,6 +91,7 @@ export interface GatewayRouteLookup {
   publicPath: string;
   methods: string[];
   balancingStrategy?: string;
+  activeUpstreamId?: string | null;
   responseTransform?: ResponseTransform | null;
   cacheTtlSeconds?: number;
   upstreamIds?: string[];
@@ -1235,6 +1236,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         "ROUND_ROBIN",
         "WEIGHTED_ROUND_ROBIN",
         "CANARY",
+        "BLUE_GREEN",
         "LEAST_CONNECTIONS",
         "STICKY_SESSION"
       ])
@@ -1258,6 +1260,12 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       : body.upstreamId
         ? [body.upstreamId]
         : [];
+    if (body.balancingStrategy === "BLUE_GREEN" && upstreamIds.length < 2) {
+      return reply.status(400).send({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "Blue-green routes require at least two upstreams" }
+      });
+    }
     const upstreams = upstreamIds.length
       ? await database.upstreamService.findMany({
           where: { tenantId: tenant.id, id: { in: upstreamIds } }
@@ -1282,6 +1290,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
           deniedIps: body.deniedIps,
           ...(body.responseTransform ? { responseTransform: body.responseTransform } : {}),
           upstreamId: upstreamIds[0],
+          activeUpstreamId: upstreamIds[0] ?? null,
           upstreamIds
         }
       });
@@ -1292,6 +1301,64 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       return created;
     });
     return reply.status(201).send({ success: true, data: route });
+  });
+
+  app.put("/admin/tenants/:tenantId/routes/:routeId/blue-green", {
+    preHandler: requireAdminPermission("configure")
+  }, async (request, reply) => {
+    const params = z.object({
+      tenantId: z.string().min(1),
+      routeId: z.string().min(1)
+    }).parse(request.params);
+    const body = z.object({
+      activeUpstreamId: z.string().min(1)
+    }).strict().parse(request.body);
+    const route = await database.gatewayRoute.findFirst({
+      where: { id: params.routeId, tenantId: params.tenantId }
+    });
+    if (!route) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Route not found" }
+      });
+    }
+    if (route.balancingStrategy !== "BLUE_GREEN") {
+      return reply.status(409).send({
+        success: false,
+        error: { code: "CONFLICT", message: "Route is not configured for blue-green deployment" }
+      });
+    }
+    const routeUpstreamIds = route.upstreamIds.length
+      ? route.upstreamIds
+      : route.upstreamId
+        ? [route.upstreamId]
+        : [];
+    if (!routeUpstreamIds.includes(body.activeUpstreamId)) {
+      return reply.status(400).send({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "Active upstream must belong to this route" }
+      });
+    }
+    const updated = await database.$transaction(async (transaction) => {
+      const result = await transaction.gatewayRoute.update({
+        where: { id: route.id },
+        data: { activeUpstreamId: body.activeUpstreamId }
+      });
+      await recordAdminAudit(
+        transaction,
+        request,
+        "route.blue_green.switch",
+        "route",
+        result.id,
+        result.tenantId,
+        {
+          ...(route.activeUpstreamId ? { previousUpstreamId: route.activeUpstreamId } : {}),
+          ...(result.activeUpstreamId ? { activeUpstreamId: result.activeUpstreamId } : {})
+        }
+      );
+      return result;
+    });
+    return { success: true, data: updated };
   });
 
   app.all("/*", async (request, reply) => {
@@ -1366,6 +1433,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       publicPath: string;
       methods: string[];
       balancingStrategy?: string;
+      activeUpstreamId?: string | null;
       responseTransform?: unknown;
       cacheTtlSeconds?: number;
       allowedIps?: string[];
@@ -1477,6 +1545,10 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
             weight: route.upstream.weight ?? 1
           }]
         : [];
+    }
+
+    if (route.balancingStrategy === "BLUE_GREEN") {
+      candidates = candidates.filter((candidate) => candidate.id === route.activeUpstreamId);
     }
 
     const available: LoadBalancingTarget[] = [];

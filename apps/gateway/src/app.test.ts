@@ -886,6 +886,78 @@ describe("gateway HTTP integration", () => {
     }
   }, 15000);
 
+  it("sends blue-green routes only to the configured active upstream", async () => {
+    const requestCounts = [0, 0];
+    let activeUpstreamId = "blue";
+    const upstreams = requestCounts.map((_, index) => createServer((_request, response) => {
+      requestCounts[index] += 1;
+      response.end(index === 0 ? "blue" : "green");
+    }));
+    await Promise.all(upstreams.map((server) =>
+      new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    ));
+    const ports = upstreams.map((server) => {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("Blue-green test upstream did not bind");
+      }
+      return address.port;
+    });
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-blue-green",
+        tenantId: "tenant-blue-green",
+        tenant: { id: "tenant-blue-green", slug: "tenant-blue-green", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => ({
+        allowed: true,
+        count: 1,
+        remaining: 99,
+        resetSeconds: 60
+      }),
+      ratePolicyLookup: async () => null,
+      routeLookup: async () => ({
+        publicPath: "/deployment",
+        methods: ["GET"],
+        balancingStrategy: "BLUE_GREEN",
+        activeUpstreamId,
+        upstream: null,
+        upstreams: ports.map((port, index) => ({
+          id: index === 0 ? "blue" : "green",
+          baseUrl: `http://127.0.0.1:${port}`,
+          timeoutMs: 5000,
+          healthy: true,
+          weight: 1
+        }))
+      })
+    });
+    try {
+      const blue = await app.inject({
+        method: "GET",
+        url: "/deployment",
+        headers: { "x-api-key": "ngw_live_test" }
+      });
+      activeUpstreamId = "green";
+      const green = await app.inject({
+        method: "GET",
+        url: "/deployment",
+        headers: { "x-api-key": "ngw_live_test" }
+      });
+      expect(blue.body).toBe("blue");
+      expect(green.body).toBe("green");
+      expect(requestCounts).toEqual([1, 1]);
+    } finally {
+      await app.close();
+      await Promise.all(upstreams.map((server) =>
+        new Promise<void>((resolve, reject) => {
+          server.close((error) => error ? reject(error) : resolve());
+        })
+      ));
+    }
+  }, 15000);
+
   it("returns 400 when required body data is missing", async () => {
     const app = createApp();
     app.post(

@@ -51,6 +51,7 @@ model GatewayRoute {
   methods     String[]
   upstreamId  String?
   upstreamIds String[] @default([])
+  activeUpstreamId String?
   balancingStrategy String @default("ROUND_ROBIN")
   responseTransform Json?
   cacheTtlSeconds Int @default(0)
