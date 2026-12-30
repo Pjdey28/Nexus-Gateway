@@ -24,6 +24,7 @@ import { loggingPlugin } from "./plugins/logging.js";
 import { middlewarePlugin } from "./plugins/middleware.js";
 import { corsPlugin } from "./plugins/cors.js";
 import { tracingPlugin } from "./plugins/tracing.js";
+import { compressionPlugin } from "./plugins/compression.js";
 import { injectTraceHeaders } from "@nexus/tracing";
 import { ERROR_CODES, HTTP_STATUS } from "@nexus/constants";
 import type { HealthResponse } from "@nexus/contracts";
@@ -181,6 +182,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       : undefined);
   const allowedOrigins = dependencies.corsOrigins ?? env.CORS_ORIGINS;
   app.register(helmet);
+  compressionPlugin(app, 1024);
   tracingPlugin(app);
   loggingPlugin(app);
   middlewarePlugin(app);

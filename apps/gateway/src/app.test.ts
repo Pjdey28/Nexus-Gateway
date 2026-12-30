@@ -3,6 +3,7 @@ import { z } from "zod";
 import { HttpError } from "@nexus/errors";
 import { createApp } from "./app.js";
 import { createServer } from "node:http";
+import { gunzipSync } from "node:zlib";
 
 describe("gateway HTTP integration", () => {
   it("adds security headers and only allows configured CORS origins", async () => {
@@ -110,6 +111,20 @@ describe("gateway HTTP integration", () => {
     expect(response.statusCode).toBe(200);
     expect(response.json().success).toBe(true);
     expect(response.json().data).toHaveProperty("total");
+    await app.close();
+  });
+
+  it("compresses large responses when the client supports gzip", async () => {
+    const app = createApp();
+    app.get("/large-response", async () => ({ value: "gateway".repeat(300) }));
+    const response = await app.inject({
+      method: "GET",
+      url: "/large-response",
+      headers: { "accept-encoding": "gzip" }
+    });
+    expect(response.headers["content-encoding"]).toBe("gzip");
+    expect(JSON.parse(gunzipSync(response.rawPayload).toString("utf8")).value)
+      .toBe("gateway".repeat(300));
     await app.close();
   });
 
