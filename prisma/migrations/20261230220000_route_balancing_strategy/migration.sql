@@ -1,0 +1,2 @@
+ALTER TABLE "GatewayRoute"
+ADD COLUMN "balancingStrategy" TEXT NOT NULL DEFAULT 'ROUND_ROBIN';

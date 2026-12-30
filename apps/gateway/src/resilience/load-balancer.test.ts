@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   selectRoundRobin,
+  selectLeastConnections,
   selectWeightedRoundRobin,
+  trackUpstreamConnection,
   type LoadBalancingTarget
 } from "./load-balancer.js";
 
@@ -26,5 +28,20 @@ describe("load balancing", () => {
   it("removes inactive targets from weighted scheduling state", () => {
     selectWeightedRoundRobin("changing-route", targets);
     expect(selectWeightedRoundRobin("changing-route", [targets[0]])?.id).toBe("a");
+  });
+
+  it("chooses the target with the fewest active connections and releases once", () => {
+    const releaseA = trackUpstreamConnection("a");
+    const releaseASecond = trackUpstreamConnection("a");
+    expect(selectLeastConnections(targets)?.id).toBe("b");
+    const releaseB = trackUpstreamConnection("b");
+    expect(selectLeastConnections(targets)?.id).toBe("b");
+    releaseB();
+    expect(selectLeastConnections(targets)?.id).toBe("b");
+    releaseA();
+    releaseA();
+    expect(selectLeastConnections(targets)?.id).toBe("b");
+    releaseASecond();
+    expect(selectLeastConnections(targets)?.id).toBe("a");
   });
 });

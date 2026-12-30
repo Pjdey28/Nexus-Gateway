@@ -8,6 +8,7 @@ export interface LoadBalancingTarget {
 
 const roundRobinCounters = new Map<string, number>();
 const weightedCurrent = new Map<string, Map<string, number>>();
+const activeConnections = new Map<string, number>();
 
 export function selectRoundRobin(
   routeKey: string,
@@ -52,4 +53,35 @@ export function selectWeightedRoundRobin(
   current.set(selected.id, (current.get(selected.id) ?? 0) - totalWeight);
   weightedCurrent.set(routeKey, current);
   return selected;
+}
+
+export function selectLeastConnections(
+  targets: LoadBalancingTarget[]
+): LoadBalancingTarget | undefined {
+  return targets.reduce<LoadBalancingTarget | undefined>((selected, target) => {
+    if (!selected) {
+      return target;
+    }
+    return (activeConnections.get(target.id) ?? 0) <
+      (activeConnections.get(selected.id) ?? 0)
+      ? target
+      : selected;
+  }, undefined);
+}
+
+export function trackUpstreamConnection(targetId: string): () => void {
+  activeConnections.set(targetId, (activeConnections.get(targetId) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) {
+      return;
+    }
+    released = true;
+    const remaining = (activeConnections.get(targetId) ?? 1) - 1;
+    if (remaining === 0) {
+      activeConnections.delete(targetId);
+    } else {
+      activeConnections.set(targetId, remaining);
+    }
+  };
 }

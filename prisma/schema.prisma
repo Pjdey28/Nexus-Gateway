@@ -51,6 +51,7 @@ model GatewayRoute {
   methods     String[]
   upstreamId  String?
   upstreamIds String[] @default([])
+  balancingStrategy String @default("ROUND_ROBIN")
   active      Boolean  @default(true)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt

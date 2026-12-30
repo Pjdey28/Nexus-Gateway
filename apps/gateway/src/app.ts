@@ -11,8 +11,10 @@ import replyFrom from "@fastify/reply-from";
 import helmet from "@fastify/helmet";
 import { CircuitBreaker } from "./resilience/circuit-breaker.js";
 import {
+  selectLeastConnections,
   selectRoundRobin,
   selectWeightedRoundRobin,
+  trackUpstreamConnection,
   type LoadBalancingTarget
 } from "./resilience/load-balancer.js";
 import { metrics, type MetricRecord } from "@nexus/metrics";
@@ -60,6 +62,8 @@ export interface RateLimitResult {
 export interface GatewayRouteLookup {
   publicPath: string;
   methods: string[];
+  balancingStrategy?: string;
+  upstreamIds?: string[];
   upstream: { id?: string; baseUrl: string; timeoutMs: number; healthy: boolean; weight?: number } | null;
   upstreams?: LoadBalancingTarget[];
 }
@@ -1037,6 +1041,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       name: z.string().trim().min(1).max(200),
       publicPath: z.string().trim().startsWith("/"),
       methods: z.array(z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])).min(1),
+      balancingStrategy: z.enum(["ROUND_ROBIN", "WEIGHTED_ROUND_ROBIN", "LEAST_CONNECTIONS"])
+        .default("ROUND_ROBIN"),
       upstreamId: z.string().min(1).optional(),
       upstreamIds: z.array(z.string().min(1)).optional()
     }).parse(request.body);
@@ -1070,6 +1076,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
           name: body.name,
           publicPath: body.publicPath,
           methods: body.methods,
+          balancingStrategy: body.balancingStrategy,
           upstreamId: upstreamIds[0],
           upstreamIds
         }
@@ -1154,6 +1161,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     let route: {
       publicPath: string;
       methods: string[];
+      balancingStrategy?: string;
+      upstreamIds?: string[];
       upstream: { id?: string; baseUrl: string; timeoutMs: number; healthy: boolean; weight?: number } | null;
       upstreams?: LoadBalancingTarget[];
     } | null = null;
@@ -1180,6 +1189,21 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       });
     }
     let candidates: LoadBalancingTarget[] = route.upstreams ?? [];
+    if (candidates.length === 0 && route.upstreamIds?.length) {
+      const registered = await database.upstreamService.findMany({
+        where: {
+          tenantId: request.auth.tenantId,
+          id: { in: route.upstreamIds }
+        }
+      });
+      candidates = registered.map((upstream) => ({
+        id: upstream.id,
+        baseUrl: upstream.baseUrl,
+        timeoutMs: upstream.timeoutMs,
+        healthy: upstream.healthy,
+        weight: upstream.weight
+      }));
+    }
     if (candidates.length === 0 && route.upstream) {
       candidates = [{
         id: route.upstream.id ?? route.upstream.baseUrl,
@@ -1224,9 +1248,12 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       });
     }
     const routeKey = request.auth.tenantId + ":" + route.publicPath;
-    const selected = available.some((candidate) => (candidate.weight ?? 1) > 1)
-      ? selectWeightedRoundRobin(routeKey, available)
-      : selectRoundRobin(routeKey, available);
+    const selected = route.balancingStrategy === "LEAST_CONNECTIONS"
+      ? selectLeastConnections(available)
+      : route.balancingStrategy === "WEIGHTED_ROUND_ROBIN" ||
+          available.some((candidate) => (candidate.weight ?? 1) > 1)
+        ? selectWeightedRoundRobin(routeKey, available)
+        : selectRoundRobin(routeKey, available);
     if (!selected) {
       return reply.status(503).send({
         success: false,
@@ -1240,6 +1267,20 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     target.search = incoming.search;
 
     const upstreamStarted = Date.now();
+    const releaseConnection = route.balancingStrategy === "LEAST_CONNECTIONS"
+      ? trackUpstreamConnection(selected.id)
+      : undefined;
+    if (releaseConnection) {
+      let released = false;
+      const release = (): void => {
+        if (!released) {
+          released = true;
+          releaseConnection();
+        }
+      };
+      reply.raw.once("finish", release);
+      reply.raw.once("close", release);
+    }
     const enqueueUpstreamFailure = (errorCode?: string): void => {
       if (!request.auth) {
         return;
