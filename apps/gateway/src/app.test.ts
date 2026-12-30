@@ -958,6 +958,75 @@ describe("gateway HTTP integration", () => {
     }
   }, 15000);
 
+  it("retries configured idempotent upstream requests but never replays POST", async () => {
+    let getAttempts = 0;
+    let postAttempts = 0;
+    const upstream = createServer((request, response) => {
+      if (request.method === "GET") {
+        getAttempts += 1;
+        response.statusCode = getAttempts === 1 ? 502 : 200;
+      } else {
+        postAttempts += 1;
+        response.statusCode = 502;
+      }
+      response.end("upstream");
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const address = upstream.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Retry test upstream did not bind");
+    }
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-retry",
+        tenantId: "tenant-retry",
+        tenant: { id: "tenant-retry", slug: "tenant-retry", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => ({
+        allowed: true,
+        count: 1,
+        remaining: 99,
+        resetSeconds: 60
+      }),
+      ratePolicyLookup: async () => null,
+      routeLookup: async () => ({
+        publicPath: "/retry",
+        methods: ["GET", "POST"],
+        retryCount: 1,
+        upstream: {
+          id: "retry-upstream",
+          baseUrl: `http://127.0.0.1:${address.port}`,
+          timeoutMs: 5000,
+          healthy: true
+        }
+      })
+    });
+    try {
+      const get = await app.inject({
+        method: "GET",
+        url: "/retry",
+        headers: { "x-api-key": "ngw_live_test" }
+      });
+      const post = await app.inject({
+        method: "POST",
+        url: "/retry",
+        headers: { "x-api-key": "ngw_live_test" },
+        payload: { value: "not replayed" }
+      });
+      expect(get.statusCode).toBe(200);
+      expect(getAttempts).toBe(2);
+      expect(post.statusCode).toBe(502);
+      expect(postAttempts).toBe(1);
+    } finally {
+      await app.close();
+      await new Promise<void>((resolve, reject) => {
+        upstream.close((error) => error ? reject(error) : resolve());
+      });
+    }
+  }, 15000);
+
   it("returns 400 when required body data is missing", async () => {
     const app = createApp();
     app.post(

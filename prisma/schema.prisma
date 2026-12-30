@@ -53,6 +53,7 @@ model GatewayRoute {
   upstreamIds String[] @default([])
   activeUpstreamId String?
   balancingStrategy String @default("ROUND_ROBIN")
+  retryCount Int @default(0)
   responseTransform Json?
   cacheTtlSeconds Int @default(0)
   allowedIps String[] @default([])

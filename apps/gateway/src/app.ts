@@ -92,6 +92,7 @@ export interface GatewayRouteLookup {
   methods: string[];
   balancingStrategy?: string;
   activeUpstreamId?: string | null;
+  retryCount?: number;
   responseTransform?: ResponseTransform | null;
   cacheTtlSeconds?: number;
   upstreamIds?: string[];
@@ -1241,6 +1242,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         "STICKY_SESSION"
       ])
         .default("ROUND_ROBIN"),
+      retryCount: z.number().int().min(0).max(5).default(0),
       responseTransform: ResponseTransformSchema.optional(),
       cacheTtlSeconds: z.number().int().min(0).max(3600).default(0),
       allowedIps: z.array(z.string().refine(isIpNetwork, "Expected an IP address or CIDR")).default([]),
@@ -1285,6 +1287,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
           publicPath: body.publicPath,
           methods: body.methods,
           balancingStrategy: body.balancingStrategy,
+          retryCount: body.retryCount,
           cacheTtlSeconds: body.cacheTtlSeconds,
           allowedIps: body.allowedIps,
           deniedIps: body.deniedIps,
@@ -1434,6 +1437,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       methods: string[];
       balancingStrategy?: string;
       activeUpstreamId?: string | null;
+      retryCount?: number;
       responseTransform?: unknown;
       cacheTtlSeconds?: number;
       allowedIps?: string[];
@@ -1605,6 +1609,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     target.search = incoming.search;
 
     const upstreamStarted = Date.now();
+    const retryCount = route.retryCount ?? 0;
+    const retryableMethods = new Set(["GET", "HEAD", "OPTIONS"]);
     const releaseConnection = route.balancingStrategy === "LEAST_CONNECTIONS"
       ? trackUpstreamConnection(selected.id)
       : undefined;
@@ -1667,6 +1673,23 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         return injectTraceHeaders(safe);
       },
       timeout: selected.timeoutMs,
+      retriesCount: retryCount,
+      retryDelay: ({ res, err, attempt }) => {
+        if (
+          attempt >= retryCount ||
+          !retryableMethods.has(request.method) ||
+          request.body !== undefined ||
+          request.headers["content-length"] !== undefined ||
+          request.headers["transfer-encoding"] !== undefined
+        ) {
+          return null;
+        }
+        const statusCode = res?.statusCode;
+        if (!err && statusCode !== 502 && statusCode !== 503 && statusCode !== 504) {
+          return null;
+        }
+        return Math.min(100 * (attempt + 1), 500);
+      },
       rewriteHeaders: (headers) => {
         const safe = { ...headers };
         if (route.balancingStrategy === "STICKY_SESSION" && stickySecret) {
