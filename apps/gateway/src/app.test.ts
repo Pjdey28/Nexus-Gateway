@@ -4,6 +4,7 @@ import { HttpError } from "@nexus/errors";
 import { createApp } from "./app.js";
 import { createServer } from "node:http";
 import { gunzipSync } from "node:zlib";
+import { createRequestSignature } from "./security/request-signing.js";
 
 describe("gateway HTTP integration", () => {
   it("adds security headers and only allows configured CORS origins", async () => {
@@ -1019,6 +1020,83 @@ describe("gateway HTTP integration", () => {
       expect(getAttempts).toBe(2);
       expect(post.statusCode).toBe(502);
       expect(postAttempts).toBe(1);
+    } finally {
+      await app.close();
+      await new Promise<void>((resolve, reject) => {
+        upstream.close((error) => error ? reject(error) : resolve());
+      });
+    }
+  }, 15000);
+
+  it("requires a valid time-bound signature for protected routes", async () => {
+    const upstream = createServer((_request, response) => response.end("signed"));
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const address = upstream.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Request-signing test upstream did not bind");
+    }
+    const apiKey = "ngw_live_test";
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-signed",
+        tenantId: "tenant-signed",
+        tenant: { id: "tenant-signed", slug: "tenant-signed", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => ({
+        allowed: true,
+        count: 1,
+        remaining: 99,
+        resetSeconds: 60
+      }),
+      ratePolicyLookup: async () => null,
+      routeLookup: async () => ({
+        publicPath: "/signed",
+        methods: ["POST"],
+        requireRequestSignature: true,
+        upstream: {
+          id: "signed-upstream",
+          baseUrl: `http://127.0.0.1:${address.port}`,
+          timeoutMs: 5000,
+          healthy: true
+        }
+      })
+    });
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const payload = { amount: 2 };
+    const signature = createRequestSignature(apiKey, timestamp, "POST", "/signed", payload);
+    try {
+      const missing = await app.inject({
+        method: "POST",
+        url: "/signed",
+        headers: { "x-api-key": apiKey },
+        payload
+      });
+      const invalid = await app.inject({
+        method: "POST",
+        url: "/signed",
+        headers: {
+          "x-api-key": apiKey,
+          "x-nexus-timestamp": timestamp,
+          "x-nexus-signature": signature
+        },
+        payload: { amount: 3 }
+      });
+      const valid = await app.inject({
+        method: "POST",
+        url: "/signed",
+        headers: {
+          "x-api-key": apiKey,
+          "x-nexus-timestamp": timestamp,
+          "x-nexus-signature": signature
+        },
+        payload
+      });
+      expect(missing.statusCode).toBe(401);
+      expect(invalid.statusCode).toBe(401);
+      expect(valid.statusCode).toBe(200);
+      expect(valid.body).toBe("signed");
     } finally {
       await app.close();
       await new Promise<void>((resolve, reject) => {

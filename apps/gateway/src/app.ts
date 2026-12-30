@@ -54,6 +54,7 @@ import {
   type ResponseTransform
 } from "./proxy/response-transform.js";
 import { isClientIpAllowed, isIpNetwork } from "./security/ip-filter.js";
+import { verifyRequestSignature } from "./security/request-signing.js";
 
 export interface AppDependencies {
   databaseCheck?: () => Promise<boolean>;
@@ -93,6 +94,7 @@ export interface GatewayRouteLookup {
   balancingStrategy?: string;
   activeUpstreamId?: string | null;
   retryCount?: number;
+  requireRequestSignature?: boolean;
   responseTransform?: ResponseTransform | null;
   cacheTtlSeconds?: number;
   upstreamIds?: string[];
@@ -1244,6 +1246,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       ])
         .default("ROUND_ROBIN"),
       retryCount: z.number().int().min(0).max(5).default(0),
+      requireRequestSignature: z.boolean().default(false),
       responseTransform: ResponseTransformSchema.optional(),
       cacheTtlSeconds: z.number().int().min(0).max(3600).default(0),
       allowedIps: z.array(z.string().refine(isIpNetwork, "Expected an IP address or CIDR")).default([]),
@@ -1289,6 +1292,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
           methods: body.methods,
           balancingStrategy: body.balancingStrategy,
           retryCount: body.retryCount,
+          requireRequestSignature: body.requireRequestSignature,
           cacheTtlSeconds: body.cacheTtlSeconds,
           allowedIps: body.allowedIps,
           deniedIps: body.deniedIps,
@@ -1439,6 +1443,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       balancingStrategy?: string;
       activeUpstreamId?: string | null;
       retryCount?: number;
+      requireRequestSignature?: boolean;
       responseTransform?: unknown;
       cacheTtlSeconds?: number;
       allowedIps?: string[];
@@ -1474,6 +1479,28 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         success: false,
         error: { code: "FORBIDDEN", message: "Client IP is not allowed for this route" }
       });
+    }
+    if (route.requireRequestSignature) {
+      const timestamp = request.headers["x-nexus-timestamp"];
+      const signature = request.headers["x-nexus-signature"];
+      if (
+        !secret ||
+        typeof timestamp !== "string" ||
+        typeof signature !== "string" ||
+        !verifyRequestSignature(
+          secret,
+          timestamp,
+          signature,
+          request.method,
+          request.url,
+          request.body
+        )
+      ) {
+        return reply.status(401).send({
+          success: false,
+          error: { code: "UNAUTHORIZED", message: "Valid request signature required" }
+        });
+      }
     }
     const responseTransform = route.responseTransform
       ? ResponseTransformSchema.parse(route.responseTransform)
@@ -1653,6 +1680,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         delete safe.authorization;
         delete safe["x-api-key"];
         delete safe["x-admin-key"];
+        delete safe["x-nexus-timestamp"];
+        delete safe["x-nexus-signature"];
         delete safe.host;
         delete safe["proxy-authorization"];
         delete safe["proxy-connection"];
