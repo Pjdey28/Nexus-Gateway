@@ -212,6 +212,40 @@ describe("gateway HTTP integration", () => {
     await app.close();
   });
 
+  it("authenticates a configured bearer token and rejects invalid tokens", async () => {
+    const app = createApp({
+      jwtVerifier: async (token) => {
+        if (token !== "valid-test-token") {
+          throw new Error("invalid token");
+        }
+        return { subject: "user-1", tenantId: "tenant-1" };
+      },
+      jwtTenantLookup: async () => ({
+        id: "tenant-1",
+        slug: "tenant-a",
+        active: true
+      })
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: "/tenant/me",
+      headers: { authorization: "Bearer valid-test-token" }
+    });
+    const invalid = await app.inject({
+      method: "GET",
+      url: "/tenant/me",
+      headers: { authorization: "Bearer invalid-test-token" }
+    });
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json().data).toMatchObject({
+      tenantId: "tenant-1",
+      apiKeyId: "jwt:user-1"
+    });
+    expect(invalid.statusCode).toBe(401);
+    await app.close();
+  });
+
   it("writes authenticated request events through the configured outbox sink", async () => {
     const events: Array<{ type: string; tenantId: string; statusCode: number }> = [];
     const app = createApp({

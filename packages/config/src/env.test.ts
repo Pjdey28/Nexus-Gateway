@@ -60,4 +60,16 @@ describe("parseEnvironment", () => {
       CORS_ORIGINS: "https://console.example.com/admin"
     })).toThrow("CORS_ORIGINS must contain comma-separated HTTP(S) origins without paths");
   });
+
+  it("requires complete JWT verification settings", () => {
+    expect(() => parseEnvironment({
+      JWT_JWKS_URL: "https://issuer.example/.well-known/jwks.json"
+    })).toThrow("must be configured together");
+    const config = parseEnvironment({
+      JWT_JWKS_URL: "https://issuer.example/.well-known/jwks.json",
+      JWT_ISSUER: "https://issuer.example",
+      JWT_AUDIENCE: "nexus-gateway"
+    });
+    expect(config.JWT_TENANT_CLAIM).toBe("tenant_id");
+  });
 });

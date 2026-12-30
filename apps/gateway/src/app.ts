@@ -32,7 +32,12 @@ import {
   database,
   type DatabaseTransaction
 } from "@nexus/database";
-import { generateApiKey, hashApiKey } from "@nexus/auth";
+import {
+  createRemoteTenantJwtVerifier,
+  generateApiKey,
+  hashApiKey,
+  type TenantJwtVerifier
+} from "@nexus/auth";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type { GatewayEvent, RabbitMQClient } from "@nexus/rabbitmq";
 
@@ -41,6 +46,8 @@ export interface AppDependencies {
   redisCheck?: () => Promise<boolean>;
   rabbitCheck?: () => Promise<boolean>;
   apiKeyLookup?: (hash: string) => Promise<ApiKeyLookup | null>;
+  jwtVerifier?: TenantJwtVerifier;
+  jwtTenantLookup?: (tenantId: string) => Promise<{ id: string; slug: string; active: boolean } | null>;
   redisConsume?: (key: string, limit: number, windowSeconds: number) => Promise<RateLimitResult>;
   routeLookup?: (tenantId: string, publicPath: string) => Promise<GatewayRouteLookup | null>;
   ratePolicyLookup?: (tenantId: string) => Promise<{ requests: number; windowSec: number } | null>;
@@ -135,6 +142,15 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   const adminApiKey = dependencies.adminApiKey ?? env.ADMIN_API_KEY;
+  const jwtVerifier = dependencies.jwtVerifier ??
+    (env.JWT_JWKS_URL && env.JWT_ISSUER && env.JWT_AUDIENCE
+      ? createRemoteTenantJwtVerifier(
+          new URL(env.JWT_JWKS_URL),
+          env.JWT_ISSUER,
+          env.JWT_AUDIENCE,
+          env.JWT_TENANT_CLAIM
+        )
+      : undefined);
   const allowedOrigins = dependencies.corsOrigins ?? env.CORS_ORIGINS;
   app.register(helmet);
   tracingPlugin(app);
@@ -463,10 +479,39 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   const authenticateTenant = async (request: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply): Promise<void> => {
     const header = request.headers["x-api-key"];
     const secret = Array.isArray(header) ? header[0] : header;
+    const authorizationHeader = request.headers.authorization;
+    const authorization = Array.isArray(authorizationHeader)
+      ? authorizationHeader[0]
+      : authorizationHeader;
+    const bearerToken = authorization?.startsWith("Bearer ")
+      ? authorization.slice("Bearer ".length)
+      : undefined;
+    if (!secret && bearerToken && jwtVerifier) {
+      try {
+        const claims = await jwtVerifier(bearerToken);
+        const tenant = dependencies.jwtTenantLookup
+          ? await dependencies.jwtTenantLookup(claims.tenantId)
+          : await database.tenant.findUnique({ where: { id: claims.tenantId } });
+        if (!tenant || !tenant.active) {
+          throw new Error("JWT tenant is missing or inactive");
+        }
+        request.auth = {
+          tenantId: tenant.id,
+          tenantSlug: tenant.slug,
+          apiKeyId: `jwt:${claims.subject}`
+        };
+        return;
+      } catch {
+        return reply.status(401).send({
+          success: false,
+          error: { code: "UNAUTHORIZED", message: "Invalid or inactive bearer token" }
+        });
+      }
+    }
     if (!secret) {
       return reply.status(401).send({
         success: false,
-        error: { code: "UNAUTHORIZED", message: "Missing API key" }
+        error: { code: "UNAUTHORIZED", message: "API key or configured bearer token is required" }
       });
     }
 
@@ -1093,7 +1138,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   app.all("/*", async (request, reply) => {
     const header = request.headers["x-api-key"];
     const secret = Array.isArray(header) ? header[0] : header;
-    if (!secret) {
+    if (!secret && !request.headers.authorization?.startsWith("Bearer ")) {
       return reply.status(404).send({
         success: false,
         error: { code: "NOT_FOUND", message: "Gateway route not found" }

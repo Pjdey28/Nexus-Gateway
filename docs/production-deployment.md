@@ -9,6 +9,7 @@ This repository does not contain production credentials. Deploy only after creat
 - **Database:** managed PostgreSQL 17 or newer. Set `DATABASE_URL` to the provider's TLS-enabled connection URL.
 - **Rate limits and circuits:** managed Redis with TLS enabled. Configure `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, and `REDIS_TLS=true`.
 - **Required gateway secrets:** `ADMIN_API_KEY` (at least 16 characters), `API_KEY_PEPPER` (at least 32 characters), the database URL, and Redis credentials. Rotate them through the respective secret managers.
+- **JWT/OIDC resource-server support:** optionally set `JWT_JWKS_URL`, `JWT_ISSUER`, and `JWT_AUDIENCE` together. The gateway verifies RS256/ES256 bearer tokens against the configured JWKS and requires a tenant ID claim (default `tenant_id`) plus `sub` and `exp`. It does not host OAuth login or issue tokens; use your identity provider for those flows.
 - **CORS:** set `CORS_ORIGINS` to exact HTTPS dashboard origins. Never use `*` for an authenticated management console.
 - **Tracing:** optionally point `OTEL_EXPORTER_OTLP_ENDPOINT` to the provider's private OTLP/HTTP collector. Do not expose collector ingestion ports publicly.
 

@@ -36,6 +36,10 @@ const EnvironmentSchema = z
     OTEL_SERVICE_NAME: z.string().trim().min(1).default("nexus-gateway"),
     ADMIN_API_KEY: z.string().trim().min(16).optional(),
     API_KEY_PEPPER: z.string().trim().min(32).optional(),
+    JWT_JWKS_URL: z.string().url().optional(),
+    JWT_ISSUER: z.string().url().optional(),
+    JWT_AUDIENCE: z.string().trim().min(1).optional(),
+    JWT_TENANT_CLAIM: z.string().trim().min(1).default("tenant_id"),
     CORS_ORIGINS: z.string().default("").transform((value) =>
       value.split(",").map((origin) => origin.trim()).filter(Boolean)
     ),
@@ -45,6 +49,14 @@ const EnvironmentSchema = z
       .transform((value) => value === "true")
   })
   .superRefine((value, context) => {
+    const jwtSettings = [value.JWT_JWKS_URL, value.JWT_ISSUER, value.JWT_AUDIENCE];
+    if (jwtSettings.some(Boolean) && !jwtSettings.every(Boolean)) {
+      context.addIssue({
+        code: "custom",
+        path: ["JWT_JWKS_URL"],
+        message: "JWT_JWKS_URL, JWT_ISSUER, and JWT_AUDIENCE must be configured together"
+      });
+    }
     for (const origin of value.CORS_ORIGINS) {
       try {
         const parsed = new URL(origin);
@@ -155,6 +167,10 @@ export interface Environment {
   OTEL_SERVICE_NAME: string;
   ADMIN_API_KEY?: string;
   API_KEY_PEPPER?: string;
+  JWT_JWKS_URL?: string;
+  JWT_ISSUER?: string;
+  JWT_AUDIENCE?: string;
+  JWT_TENANT_CLAIM: string;
   CORS_ORIGINS: string[];
   REDIS_TLS: boolean;
 }
