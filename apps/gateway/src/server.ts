@@ -8,6 +8,7 @@ import { metrics } from "@nexus/metrics";
 import { startTracing, stopTracing } from "@nexus/tracing";
 import { RabbitMQClient } from "@nexus/rabbitmq";
 import { logger } from "@nexus/logger";
+import { UpstreamHealthMonitor } from "./resilience/upstream-health.js";
 
 const rabbitStateName = (state: CircuitStateName): "closed" | "open" | "half-open" => {
   switch (state) {
@@ -55,6 +56,22 @@ export async function startServer(): Promise<void> {
     log: (level, fields, message) => logger[level](fields, message)
   });
   await rabbit.start();
+  const upstreamHealth = new UpstreamHealthMonitor({
+    listTargets: () => database.upstreamService.findMany({
+      select: {
+        id: true,
+        baseUrl: true,
+        healthCheckPath: true,
+        healthy: true
+      }
+    }),
+    updateHealth: async (id, healthy) => {
+      await database.upstreamService.update({ where: { id }, data: { healthy } });
+    },
+    intervalMs: env.UPSTREAM_HEALTH_CHECK_INTERVAL_MS,
+    timeoutMs: env.UPSTREAM_HEALTH_CHECK_TIMEOUT_MS
+  });
+  upstreamHealth.start();
 
   const app = createApp({
     rabbitmq: rabbit,
@@ -100,6 +117,7 @@ export async function startServer(): Promise<void> {
     );
   } catch (error) {
     app.log.error(error);
+    await upstreamHealth.close();
     await rabbit.close();
     await redis.disconnect();
     await disconnectDatabase();
@@ -110,6 +128,7 @@ export async function startServer(): Promise<void> {
   const shutdown = async (signal: string): Promise<void> => {
     app.log.info({ signal }, "Shutting down gateway");
     await app.close();
+    await upstreamHealth.close();
     await rabbit.close();
     await redis.disconnect();
     await disconnectDatabase();

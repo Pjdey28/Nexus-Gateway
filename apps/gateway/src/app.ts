@@ -1057,7 +1057,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       name: z.string().trim().min(1).max(200),
       baseUrl: z.string().url(),
       timeoutMs: z.number().int().positive().max(120000).default(10000),
-      weight: z.number().int().positive().max(100).default(1)
+      weight: z.number().int().positive().max(100).default(1),
+      healthCheckPath: z.string().regex(/^\/[A-Za-z0-9._~/-]*$/).default("/health")
     }).parse(request.body);
     const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
     if (!tenant) {

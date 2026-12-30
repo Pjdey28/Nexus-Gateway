@@ -28,6 +28,8 @@ const EnvironmentSchema = z
       .transform((value) => value === "true"),
     UPSTREAM_MAX_SOCKETS: z.coerce.number().int().positive().max(10000).default(128),
     UPSTREAM_KEEP_ALIVE_MSECS: z.coerce.number().int().positive().max(120000).default(1000),
+    UPSTREAM_HEALTH_CHECK_INTERVAL_MS: z.coerce.number().int().positive().max(3600000).default(10000),
+    UPSTREAM_HEALTH_CHECK_TIMEOUT_MS: z.coerce.number().int().positive().max(120000).default(2000),
     RABBITMQ_HOST: z.string().trim().min(1).default("127.0.0.1"),
     RABBITMQ_PORT: z.coerce.number().int().positive().max(65535).default(5672),
     RABBITMQ_TLS: z
@@ -233,6 +235,8 @@ export interface Environment {
   UPSTREAM_KEEP_ALIVE: boolean;
   UPSTREAM_MAX_SOCKETS: number;
   UPSTREAM_KEEP_ALIVE_MSECS: number;
+  UPSTREAM_HEALTH_CHECK_INTERVAL_MS: number;
+  UPSTREAM_HEALTH_CHECK_TIMEOUT_MS: number;
   RABBITMQ_HOST: string;
   RABBITMQ_PORT: number;
   RABBITMQ_TLS: boolean;
