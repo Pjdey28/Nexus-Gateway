@@ -674,6 +674,84 @@ describe("gateway HTTP integration", () => {
     }
   }, 15000);
 
+  it("keeps authenticated requests on the signed sticky upstream", async () => {
+    const requestCounts = [0, 0];
+    const upstreams = requestCounts.map((_, index) => createServer((_request, response) => {
+      requestCounts[index] += 1;
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ server: index }));
+    }));
+    await Promise.all(upstreams.map((server) =>
+      new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    ));
+    const addresses = upstreams.map((server) => server.address());
+    if (addresses.some((address) => !address || typeof address === "string")) {
+      throw new Error("Sticky-session test upstream did not bind");
+    }
+    const ports = addresses.map((address) => {
+      if (!address || typeof address === "string") {
+        throw new Error("Sticky-session test upstream did not bind");
+      }
+      return address.port;
+    });
+    const app = createApp({
+      stickySessionSecret: "a-test-secret-long-enough-for-signing",
+      apiKeyLookup: async () => ({
+        id: "key-sticky",
+        tenantId: "tenant-sticky",
+        tenant: { id: "tenant-sticky", slug: "tenant-sticky", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => ({
+        allowed: true,
+        count: 1,
+        remaining: 99,
+        resetSeconds: 60
+      }),
+      ratePolicyLookup: async () => null,
+      routeLookup: async () => ({
+        publicPath: "/sticky",
+        methods: ["GET"],
+        balancingStrategy: "STICKY_SESSION",
+        upstream: null,
+        upstreams: ports.map((port, index) => ({
+          id: `sticky-${index}`,
+          baseUrl: `http://127.0.0.1:${port}`,
+          timeoutMs: 5000,
+          healthy: true,
+          weight: 1
+        }))
+      })
+    });
+    try {
+      const first = await app.inject({
+        method: "GET",
+        url: "/sticky",
+        headers: { "x-api-key": "ngw_live_test" }
+      });
+      const cookie = String(first.headers["set-cookie"]).split(";")[0];
+      const second = await app.inject({
+        method: "GET",
+        url: "/sticky",
+        headers: {
+          "x-api-key": "ngw_live_test",
+          cookie
+        }
+      });
+      expect(second.json()).toEqual(first.json());
+      expect(requestCounts[first.json().server]).toBe(2);
+      expect(requestCounts[1 - first.json().server]).toBe(0);
+    } finally {
+      await app.close();
+      await Promise.all(upstreams.map((server) =>
+        new Promise<void>((resolve, reject) => {
+          server.close((error) => error ? reject(error) : resolve());
+        })
+      ));
+    }
+  }, 15000);
+
   it("returns 400 when required body data is missing", async () => {
     const app = createApp();
     app.post(

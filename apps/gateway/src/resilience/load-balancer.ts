@@ -1,3 +1,5 @@
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+
 export interface LoadBalancingTarget {
   id: string;
   baseUrl: string;
@@ -84,4 +86,41 @@ export function trackUpstreamConnection(targetId: string): () => void {
       activeConnections.set(targetId, remaining);
     }
   };
+}
+
+export function stickyCookieName(tenantId: string, routePath: string): string {
+  const routeHash = createHash("sha256").update(`${tenantId}:${routePath}`).digest("hex").slice(0, 12);
+  return `nexus_sticky_${routeHash}`;
+}
+
+export function createStickyCookieValue(targetId: string, secret: string): string {
+  const encodedTarget = Buffer.from(targetId).toString("base64url");
+  const signature = createHmac("sha256", secret).update(encodedTarget).digest("base64url");
+  return `${encodedTarget}.${signature}`;
+}
+
+export function findStickyTarget(
+  targets: LoadBalancingTarget[],
+  cookieHeader: string | string[] | undefined,
+  cookieName: string,
+  secret: string
+): LoadBalancingTarget | undefined {
+  const header = Array.isArray(cookieHeader) ? cookieHeader[0] : cookieHeader;
+  const pair = header?.split(";").map((part) => part.trim())
+    .find((part) => part.startsWith(`${cookieName}=`));
+  const value = pair?.slice(cookieName.length + 1);
+  if (!value) {
+    return undefined;
+  }
+  const [encodedTarget, signature] = value.split(".");
+  if (!encodedTarget || !signature) {
+    return undefined;
+  }
+  const expected = createHmac("sha256", secret).update(encodedTarget).digest();
+  const supplied = Buffer.from(signature, "base64url");
+  if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) {
+    return undefined;
+  }
+  const targetId = Buffer.from(encodedTarget, "base64url").toString("utf8");
+  return targets.find((target) => target.id === targetId);
 }

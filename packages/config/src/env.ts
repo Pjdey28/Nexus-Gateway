@@ -39,6 +39,7 @@ const EnvironmentSchema = z
     OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().optional(),
     OTEL_SERVICE_NAME: z.string().trim().min(1).default("nexus-gateway"),
     ADMIN_API_KEY: z.string().trim().min(16).optional(),
+    STICKY_SESSION_SECRET: z.string().trim().min(32).optional(),
     API_KEY_PEPPER: z.string().trim().min(32).optional(),
     JWT_JWKS_URL: z.string().url().optional(),
     JWT_ISSUER: z.string().url().optional(),
@@ -204,6 +205,7 @@ export interface Environment {
   OTEL_EXPORTER_OTLP_ENDPOINT?: string;
   OTEL_SERVICE_NAME: string;
   ADMIN_API_KEY?: string;
+  STICKY_SESSION_SECRET?: string;
   API_KEY_PEPPER?: string;
   JWT_JWKS_URL?: string;
   JWT_ISSUER?: string;

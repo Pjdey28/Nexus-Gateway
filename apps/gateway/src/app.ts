@@ -16,6 +16,9 @@ import {
   selectLeastConnections,
   selectRoundRobin,
   selectWeightedRoundRobin,
+  createStickyCookieValue,
+  findStickyTarget,
+  stickyCookieName,
   trackUpstreamConnection,
   type LoadBalancingTarget
 } from "./resilience/load-balancer.js";
@@ -68,6 +71,7 @@ export interface AppDependencies {
   rabbitmq?: RabbitMQClient;
   metricsBearerToken?: string;
   adminApiKey?: string;
+  stickySessionSecret?: string;
   corsOrigins?: string[];
 }
 
@@ -1147,9 +1151,14 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const body = z.object({
       name: z.string().trim().min(1).max(200),
-      publicPath: z.string().trim().startsWith("/"),
+      publicPath: z.string().trim().regex(/^\/[A-Za-z0-9._~/-]*$/),
       methods: z.array(z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])).min(1),
-      balancingStrategy: z.enum(["ROUND_ROBIN", "WEIGHTED_ROUND_ROBIN", "LEAST_CONNECTIONS"])
+      balancingStrategy: z.enum([
+        "ROUND_ROBIN",
+        "WEIGHTED_ROUND_ROBIN",
+        "LEAST_CONNECTIONS",
+        "STICKY_SESSION"
+      ])
         .default("ROUND_ROBIN"),
       responseTransform: ResponseTransformSchema.optional(),
       cacheTtlSeconds: z.number().int().min(0).max(3600).default(0),
@@ -1401,12 +1410,24 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       });
     }
     const routeKey = request.auth.tenantId + ":" + route.publicPath;
-    const selected = route.balancingStrategy === "LEAST_CONNECTIONS"
+    const stickySecret = dependencies.stickySessionSecret ?? env.STICKY_SESSION_SECRET;
+    const cookieName = stickyCookieName(request.auth.tenantId, route.publicPath);
+    if (route.balancingStrategy === "STICKY_SESSION" && !stickySecret) {
+      return reply.status(503).send({
+        success: false,
+        error: { code: "SERVICE_UNAVAILABLE", message: "Sticky-session signing is not configured" }
+      });
+    }
+    const stickySelection = route.balancingStrategy === "STICKY_SESSION" && stickySecret
+      ? findStickyTarget(available, request.headers.cookie, cookieName, stickySecret)
+      : undefined;
+    const selected = stickySelection ??
+      (route.balancingStrategy === "LEAST_CONNECTIONS"
       ? selectLeastConnections(available)
       : route.balancingStrategy === "WEIGHTED_ROUND_ROBIN" ||
           available.some((candidate) => (candidate.weight ?? 1) > 1)
         ? selectWeightedRoundRobin(routeKey, available)
-        : selectRoundRobin(routeKey, available);
+        : selectRoundRobin(routeKey, available));
     if (!selected) {
       return reply.status(503).send({
         success: false,
@@ -1484,6 +1505,21 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       timeout: selected.timeoutMs,
       rewriteHeaders: (headers) => {
         const safe = { ...headers };
+        if (route.balancingStrategy === "STICKY_SESSION" && stickySecret) {
+          const value = createStickyCookieValue(selected.id, stickySecret);
+          const cookiePath = `/${route.publicPath.split("/")
+            .filter(Boolean)
+            .map((segment) => encodeURIComponent(segment))
+            .join("/")}`;
+          const cookie = `${cookieName}=${value}; Path=${cookiePath}; HttpOnly; SameSite=Lax${env.NODE_ENV === "production" ? "; Secure" : ""}`;
+          const existing = safe["set-cookie"];
+          const existingCookies = Array.isArray(existing)
+            ? existing
+            : existing
+              ? [existing]
+              : [];
+          safe["set-cookie"] = [...existingCookies, cookie];
+        }
         for (const name of responseTransform?.removeHeaders ?? []) {
           delete safe[name.toLowerCase()];
         }

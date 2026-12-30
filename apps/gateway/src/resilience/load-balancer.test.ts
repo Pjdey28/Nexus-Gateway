@@ -3,6 +3,9 @@ import {
   selectRoundRobin,
   selectLeastConnections,
   selectWeightedRoundRobin,
+  createStickyCookieValue,
+  findStickyTarget,
+  stickyCookieName,
   trackUpstreamConnection,
   type LoadBalancingTarget
 } from "./load-balancer.js";
@@ -43,5 +46,29 @@ describe("load balancing", () => {
     expect(selectLeastConnections(targets)?.id).toBe("b");
     releaseASecond();
     expect(selectLeastConnections(targets)?.id).toBe("a");
+  });
+
+  it("uses a signed route-specific sticky cookie only for available targets", () => {
+    const cookieName = stickyCookieName("tenant-a", "/v1/items");
+    const cookieValue = createStickyCookieValue("b", "test-secret");
+    expect(findStickyTarget(
+      targets,
+      `${cookieName}=${cookieValue}`,
+      cookieName,
+      "test-secret"
+    )?.id).toBe("b");
+    expect(findStickyTarget(
+      targets,
+      `${cookieName}=${cookieValue.slice(0, -1)}x`,
+      cookieName,
+      "test-secret"
+    )).toBeUndefined();
+    expect(findStickyTarget(
+      [targets[0]],
+      `${cookieName}=${cookieValue}`,
+      cookieName,
+      "test-secret"
+    )).toBeUndefined();
+    expect(stickyCookieName("tenant-b", "/v1/items")).not.toBe(cookieName);
   });
 });
