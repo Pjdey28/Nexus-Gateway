@@ -98,4 +98,23 @@ describe("parseEnvironment", () => {
       OIDC_AUDIENCE: "nexus-gateway"
     })).toThrow("OIDC_DISCOVERY_URL must use HTTPS in production");
   });
+
+  it("parses uniquely identified administrator credentials and roles", () => {
+    const config = parseEnvironment({
+      ADMIN_CREDENTIALS: JSON.stringify([
+        { id: "readonly", key: "viewer-test-key-long-enough", role: "viewer" },
+        { id: "operator", key: "operator-test-key-long-enough", role: "operator" }
+      ])
+    });
+    expect(config.ADMIN_CREDENTIALS.map(({ id, role }) => [id, role])).toEqual([
+      ["readonly", "viewer"],
+      ["operator", "operator"]
+    ]);
+    expect(() => parseEnvironment({
+      ADMIN_CREDENTIALS: JSON.stringify([
+        { id: "same", key: "viewer-test-key-long-enough", role: "viewer" },
+        { id: "same", key: "other-test-key-long-enough", role: "admin" }
+      ])
+    })).toThrow("ids and keys must be unique");
+  });
 });

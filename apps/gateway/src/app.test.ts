@@ -86,6 +86,37 @@ describe("gateway HTTP integration", () => {
     await app.close();
   });
 
+  it("enforces administrator roles on read and privileged operations", async () => {
+    const app = createApp({
+      adminCredentials: [
+        { id: "read-only", key: "viewer-test-key-long-enough", role: "viewer" },
+        { id: "ops", key: "operator-test-key-long-enough", role: "operator" }
+      ]
+    });
+    const read = await app.inject({
+      method: "GET",
+      url: "/admin/status",
+      headers: { "x-admin-key": "viewer-test-key-long-enough" }
+    });
+    const deniedCreateTenant = await app.inject({
+      method: "POST",
+      url: "/admin/tenants",
+      headers: { "x-admin-key": "operator-test-key-long-enough" },
+      payload: {}
+    });
+    const deniedApiKeyRotation = await app.inject({
+      method: "POST",
+      url: "/admin/tenants/tenant-1/api-keys",
+      headers: { "x-admin-key": "operator-test-key-long-enough" },
+      payload: {}
+    });
+
+    expect(read.statusCode).toBe(200);
+    expect(deniedCreateTenant.statusCode).toBe(403);
+    expect(deniedApiKeyRotation.statusCode).toBe(403);
+    await app.close();
+  });
+
   it("returns a healthy response for GET /health", async () => {
     const app = createApp();
     const response = await app.inject({ method: "GET", url: "/health" });

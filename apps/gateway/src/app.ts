@@ -71,6 +71,11 @@ export interface AppDependencies {
   rabbitmq?: RabbitMQClient;
   metricsBearerToken?: string;
   adminApiKey?: string;
+  adminCredentials?: Array<{
+    id: string;
+    key: string;
+    role: "admin" | "operator" | "viewer";
+  }>;
   stickySessionSecret?: string;
   corsOrigins?: string[];
 }
@@ -103,6 +108,8 @@ export interface ApiKeyLookup {
 
 declare module "fastify" {
   interface FastifyRequest {
+    adminRole?: "admin" | "operator" | "viewer";
+    adminActor?: string;
     auth?: {
       tenantId: string;
       tenantSlug: string;
@@ -196,6 +203,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   const adminApiKey = dependencies.adminApiKey ?? env.ADMIN_API_KEY;
+  const adminCredentials = dependencies.adminCredentials ?? env.ADMIN_CREDENTIALS;
   const jwtVerifier = dependencies.jwtVerifier ??
     (env.OIDC_DISCOVERY_URL && env.OIDC_AUDIENCE
       ? createOidcTenantJwtVerifier(
@@ -501,7 +509,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     tenantId: string | null,
     details?: Record<string, string | number | boolean | string[]>
   ) => ({
-    actor: "administrator",
+    actor: request.adminActor ?? "administrator",
     action,
     targetType,
     targetId,
@@ -629,7 +637,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     request: import("fastify").FastifyRequest,
     reply: import("fastify").FastifyReply
   ): Promise<void> => {
-    if (!adminApiKey) {
+    if (!adminApiKey && adminCredentials.length === 0) {
       return reply.status(503).send({
         success: false,
         error: { code: "SERVICE_UNAVAILABLE", message: "Administrator authentication is not configured" }
@@ -638,7 +646,13 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
 
     const header = request.headers["x-admin-key"];
     const supplied = Array.isArray(header) ? header[0] : header;
-    if (!supplied || !secretsMatch(supplied, adminApiKey)) {
+    const credential = supplied
+      ? adminCredentials.find((entry) => secretsMatch(supplied, entry.key))
+      : undefined;
+    const legacyAdmin = supplied && adminApiKey
+      ? secretsMatch(supplied, adminApiKey)
+      : false;
+    if (!supplied || (!credential && !legacyAdmin)) {
       let attempt: RateLimitResult;
       try {
         attempt = dependencies.redisConsume
@@ -670,10 +684,33 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         }
       });
     }
+    request.adminRole = legacyAdmin ? "admin" : credential?.role;
+    request.adminActor = legacyAdmin ? "administrator" : credential?.id;
+  };
+  const requireAdminPermission = (
+    permission: "read" | "configure" | "admin"
+  ) => async (
+    request: import("fastify").FastifyRequest,
+    reply: import("fastify").FastifyReply
+  ): Promise<void> => {
+    await authenticateAdmin(request, reply);
+    if (reply.sent) {
+      return;
+    }
+    const role = request.adminRole ?? "viewer";
+    const allowed = permission === "read" ||
+      role === "admin" ||
+      (permission === "configure" && role === "operator");
+    if (!allowed) {
+      return reply.status(403).send({
+        success: false,
+        error: { code: "FORBIDDEN", message: "Administrator role does not permit this action" }
+      });
+    }
   };
 
   app.get("/admin/rabbitmq", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("read")
   }, async () => {
     let queues: Awaited<ReturnType<RabbitMQClient["getQueueMetrics"]>> = [];
     let managementAvailable = false;
@@ -708,14 +745,14 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.get("/admin/status", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("read")
   }, async () => ({
     success: true,
     data: { authenticated: true }
   }));
 
   app.get("/admin/audit-logs", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("read")
   }, async (request) => {
     const query = z.object({
       tenantId: z.string().min(1).optional(),
@@ -748,7 +785,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.get("/admin/tenants", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("read")
   }, async () => {
     const tenants = await database.tenant.findMany({
       orderBy: { createdAt: "desc" }
@@ -757,7 +794,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.post("/admin/tenants", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("admin")
   }, async (request, reply) => {
     const body = z.object({
       name: z.string().trim().min(1).max(200),
@@ -786,7 +823,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.patch("/admin/tenants/:tenantId", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("admin")
   }, async (request, reply) => {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const body = z.object({
@@ -816,7 +853,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.get("/admin/tenants/:tenantId", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("read")
   }, async (request, reply) => {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const tenant = await database.tenant.findUnique({
@@ -839,7 +876,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.post("/admin/tenants/:tenantId/api-keys", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("admin")
   }, async (request, reply) => {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const body = z.object({
@@ -887,7 +924,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.get("/admin/tenants/:tenantId/api-keys", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("read")
   }, async (request, reply) => {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
@@ -908,7 +945,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.post("/admin/tenants/:tenantId/api-keys/:keyId/revoke", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("admin")
   }, async (request, reply) => {
     const params = z.object({
       tenantId: z.string().min(1),
@@ -937,7 +974,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.get("/admin/tenants/:tenantId/analytics", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("read")
   }, async (request, reply) => {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const query = z.object({
@@ -989,7 +1026,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.get("/admin/tenants/:tenantId/request-logs", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("read")
   }, async (request, reply) => {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
@@ -1008,7 +1045,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.post("/admin/tenants/:tenantId/upstreams", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("configure")
   }, async (request, reply) => {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const body = z.object({
@@ -1037,7 +1074,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.get("/admin/tenants/:tenantId/upstreams", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("read")
   }, async (request, reply) => {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
@@ -1065,7 +1102,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.get("/admin/tenants/:tenantId/routes", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("read")
   }, async (request, reply) => {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
@@ -1083,7 +1120,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.get("/admin/tenants/:tenantId/rate-limit", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("read")
   }, async (request, reply) => {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const tenant = await database.tenant.findUnique({ where: { id: params.tenantId } });
@@ -1104,7 +1141,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.put("/admin/tenants/:tenantId/rate-limit", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("configure")
   }, async (request, reply) => {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const body = z.object({
@@ -1146,7 +1183,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   });
 
   app.post("/admin/tenants/:tenantId/routes", {
-    preHandler: authenticateAdmin
+    preHandler: requireAdminPermission("configure")
   }, async (request, reply) => {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const body = z.object({

@@ -3,6 +3,12 @@ import { z } from "zod";
 
 dotenv.config();
 
+const AdminCredentialSchema = z.object({
+  id: z.string().trim().min(1).max(100),
+  key: z.string().min(16),
+  role: z.enum(["admin", "operator", "viewer"])
+}).strict();
+
 const EnvironmentSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -39,6 +45,27 @@ const EnvironmentSchema = z
     OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().optional(),
     OTEL_SERVICE_NAME: z.string().trim().min(1).default("nexus-gateway"),
     ADMIN_API_KEY: z.string().trim().min(16).optional(),
+    ADMIN_CREDENTIALS: z.string().default("[]").transform((raw, context) => {
+      let value: unknown;
+      try {
+        value = JSON.parse(raw);
+      } catch {
+        context.addIssue({
+          code: "custom",
+          message: "ADMIN_CREDENTIALS must be a JSON array"
+        });
+        return [];
+      }
+      const parsed = z.array(AdminCredentialSchema).max(100).safeParse(value);
+      if (!parsed.success) {
+        context.addIssue({
+          code: "custom",
+          message: "ADMIN_CREDENTIALS must be an array of id/key/role records"
+        });
+        return [];
+      }
+      return parsed.data;
+    }),
     STICKY_SESSION_SECRET: z.string().trim().min(32).optional(),
     API_KEY_PEPPER: z.string().trim().min(32).optional(),
     JWT_JWKS_URL: z.string().url().optional(),
@@ -56,6 +83,15 @@ const EnvironmentSchema = z
       .transform((value) => value === "true")
   })
   .superRefine((value, context) => {
+    const adminIds = value.ADMIN_CREDENTIALS.map((credential) => credential.id);
+    const adminKeys = value.ADMIN_CREDENTIALS.map((credential) => credential.key);
+    if (new Set(adminIds).size !== adminIds.length || new Set(adminKeys).size !== adminKeys.length) {
+      context.addIssue({
+        code: "custom",
+        path: ["ADMIN_CREDENTIALS"],
+        message: "Administrator credential ids and keys must be unique"
+      });
+    }
     const jwtSettings = [value.JWT_JWKS_URL, value.JWT_ISSUER, value.JWT_AUDIENCE];
     if (jwtSettings.some(Boolean) && !jwtSettings.every(Boolean)) {
       context.addIssue({
@@ -104,11 +140,16 @@ const EnvironmentSchema = z
         message: "DATABASE_URL is required in production"
       });
     }
-    if (value.NODE_ENV === "production" && value.SERVICE_ROLE === "gateway" && !value.ADMIN_API_KEY) {
+    if (
+      value.NODE_ENV === "production" &&
+      value.SERVICE_ROLE === "gateway" &&
+      !value.ADMIN_API_KEY &&
+      value.ADMIN_CREDENTIALS.length === 0
+    ) {
       context.addIssue({
         code: "custom",
-        path: ["ADMIN_API_KEY"],
-        message: "ADMIN_API_KEY is required in production"
+        path: ["ADMIN_CREDENTIALS"],
+        message: "Configure ADMIN_API_KEY or at least one ADMIN_CREDENTIALS entry in production"
       });
     }
     if (value.NODE_ENV === "production" && value.SERVICE_ROLE === "gateway" && !value.API_KEY_PEPPER) {
@@ -205,6 +246,11 @@ export interface Environment {
   OTEL_EXPORTER_OTLP_ENDPOINT?: string;
   OTEL_SERVICE_NAME: string;
   ADMIN_API_KEY?: string;
+  ADMIN_CREDENTIALS: Array<{
+    id: string;
+    key: string;
+    role: "admin" | "operator" | "viewer";
+  }>;
   STICKY_SESSION_SECRET?: string;
   API_KEY_PEPPER?: string;
   JWT_JWKS_URL?: string;
