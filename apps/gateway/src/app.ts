@@ -10,7 +10,11 @@ import { z, ZodError } from "zod";
 import replyFrom from "@fastify/reply-from";
 import helmet from "@fastify/helmet";
 import { CircuitBreaker } from "./resilience/circuit-breaker.js";
-import { selectRoundRobin, selectWeighted, type LoadBalancingTarget } from "./resilience/load-balancer.js";
+import {
+  selectRoundRobin,
+  selectWeightedRoundRobin,
+  type LoadBalancingTarget
+} from "./resilience/load-balancer.js";
 import { metrics, type MetricRecord } from "@nexus/metrics";
 import { loggingPlugin } from "./plugins/logging.js";
 import { middlewarePlugin } from "./plugins/middleware.js";
@@ -1219,10 +1223,10 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         error: { code: "SERVICE_UNAVAILABLE", message: "No healthy upstream available" }
       });
     }
-    const selected =
-      available.some((candidate) => (candidate.weight ?? 1) > 1)
-        ? selectWeighted(available)
-        : selectRoundRobin(request.auth.tenantId + ":" + route.publicPath, available);
+    const routeKey = request.auth.tenantId + ":" + route.publicPath;
+    const selected = available.some((candidate) => (candidate.weight ?? 1) > 1)
+      ? selectWeightedRoundRobin(routeKey, available)
+      : selectRoundRobin(routeKey, available);
     if (!selected) {
       return reply.status(503).send({
         success: false,

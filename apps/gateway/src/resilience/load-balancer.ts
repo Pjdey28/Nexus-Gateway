@@ -7,6 +7,7 @@ export interface LoadBalancingTarget {
 }
 
 const roundRobinCounters = new Map<string, number>();
+const weightedCurrent = new Map<string, Map<string, number>>();
 
 export function selectRoundRobin(
   routeKey: string,
@@ -20,20 +21,35 @@ export function selectRoundRobin(
   return targets[index % targets.length];
 }
 
-export function selectWeighted(
-  targets: LoadBalancingTarget[],
-  random: () => number = Math.random
+export function selectWeightedRoundRobin(
+  routeKey: string,
+  targets: LoadBalancingTarget[]
 ): LoadBalancingTarget | undefined {
   if (targets.length === 0) {
     return undefined;
   }
-  const total = targets.reduce((sum, target) => sum + Math.max(1, target.weight), 0);
-  let cursor = random() * total;
-  for (const target of targets) {
-    cursor -= Math.max(1, target.weight);
-    if (cursor < 0) {
-      return target;
+
+  const activeIds = new Set(targets.map((target) => target.id));
+  const current = weightedCurrent.get(routeKey) ?? new Map<string, number>();
+  for (const id of current.keys()) {
+    if (!activeIds.has(id)) {
+      current.delete(id);
     }
   }
-  return targets[targets.length - 1];
+  let totalWeight = 0;
+  let selected = targets[0];
+  let highest = Number.NEGATIVE_INFINITY;
+  for (const target of targets) {
+    const weight = Math.max(1, target.weight);
+    totalWeight += weight;
+    const nextWeight = (current.get(target.id) ?? 0) + weight;
+    current.set(target.id, nextWeight);
+    if (nextWeight > highest) {
+      selected = target;
+      highest = nextWeight;
+    }
+  }
+  current.set(selected.id, (current.get(selected.id) ?? 0) - totalWeight);
+  weightedCurrent.set(routeKey, current);
+  return selected;
 }
