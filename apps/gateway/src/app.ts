@@ -3,6 +3,8 @@ import Fastify, {
   type FastifyError,
   type FastifyInstance
 } from "fastify";
+import { Agent as HttpAgent } from "node:http";
+import { Agent as HttpsAgent } from "node:https";
 import { logger } from "@nexus/logger";
 import { env } from "@nexus/config";
 import { HttpError } from "@nexus/errors";
@@ -147,6 +149,19 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     bodyLimit: 1_048_576,
     requestTimeout: 30_000
   });
+  const agentOptions = {
+    keepAlive: env.UPSTREAM_KEEP_ALIVE,
+    keepAliveMsecs: env.UPSTREAM_KEEP_ALIVE_MSECS,
+    maxSockets: env.UPSTREAM_MAX_SOCKETS
+  };
+  const upstreamAgents = {
+    "http:": new HttpAgent(agentOptions),
+    "https:": new HttpsAgent(agentOptions)
+  };
+  app.addHook("onClose", async () => {
+    upstreamAgents["http:"].destroy();
+    upstreamAgents["https:"].destroy();
+  });
 
   const adminApiKey = dependencies.adminApiKey ?? env.ADMIN_API_KEY;
   const jwtVerifier = dependencies.jwtVerifier ??
@@ -169,7 +184,9 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   tracingPlugin(app);
   loggingPlugin(app);
   middlewarePlugin(app);
-  app.register(replyFrom);
+  app.register(replyFrom, {
+    http: { agents: upstreamAgents }
+  });
 
   const metricsBearerToken = dependencies.metricsBearerToken ?? adminApiKey;
   const authenticateMetrics = async (

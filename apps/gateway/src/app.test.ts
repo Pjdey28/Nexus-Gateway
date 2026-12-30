@@ -501,7 +501,11 @@ describe("gateway HTTP integration", () => {
   });
 
   it("forwards a GET request to a local upstream without the API key", async () => {
+    const remotePorts: number[] = [];
     const upstream = createServer((request, response) => {
+      if (request.socket.remotePort) {
+        remotePorts.push(request.socket.remotePort);
+      }
       let body = "";
       request.on("data", (chunk) => {
         body += chunk.toString();
@@ -571,6 +575,14 @@ describe("gateway HTTP integration", () => {
     expect(response.json().title).toBe("transformed");
     expect(response.json().message).toBeUndefined();
     expect(response.json().secret).toBeUndefined();
+    const secondResponse = await app.inject({
+      method: "GET",
+      url: "/echo?value=again",
+      headers: { "x-api-key": "ngw_live_test" }
+    });
+    expect(secondResponse.statusCode).toBe(200);
+    expect(remotePorts).toHaveLength(2);
+    expect(remotePorts[1]).toBe(remotePorts[0]);
     await app.close();
     await new Promise<void>((resolve, reject) => {
       upstream.close((error) => error ? reject(error) : resolve());
