@@ -63,6 +63,8 @@ export async function startServer(): Promise<void> {
     redisCheck: () => redis.healthCheck(),
     redisConsume: (key, limit, windowSeconds) =>
       redis.consumeRateLimit(key, limit, windowSeconds),
+    cacheGet: (key) => redis.get(key),
+    cacheSet: (key, value, ttlSeconds) => redis.set(key, value, ttlSeconds),
     circuitBreaker: new CircuitBreaker(
       redis,
       5,

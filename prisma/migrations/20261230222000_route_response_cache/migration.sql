@@ -1,0 +1,2 @@
+ALTER TABLE "GatewayRoute"
+ADD COLUMN "cacheTtlSeconds" INTEGER NOT NULL DEFAULT 0;

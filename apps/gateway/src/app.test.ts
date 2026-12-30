@@ -604,6 +604,76 @@ describe("gateway HTTP integration", () => {
     });
   }, 15000);
 
+  it("caches eligible JSON GET responses by tenant credential and URL", async () => {
+    let upstreamRequests = 0;
+    const cache = new Map<string, string>();
+    const upstream = createServer((_request, response) => {
+      upstreamRequests += 1;
+      response.setHeader("content-type", "application/json");
+      response.setHeader("cache-control", "public, max-age=60");
+      response.end(JSON.stringify({ version: upstreamRequests }));
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const address = upstream.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Local upstream did not bind");
+    }
+
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-cache",
+        tenantId: "tenant-cache",
+        tenant: { id: "tenant-cache", slug: "tenant-cache", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => ({
+        allowed: true,
+        count: 1,
+        remaining: 99,
+        resetSeconds: 60
+      }),
+      ratePolicyLookup: async () => null,
+      cacheGet: async (key) => cache.get(key) ?? null,
+      cacheSet: async (key, value) => {
+        cache.set(key, value);
+      },
+      routeLookup: async () => ({
+        publicPath: "/cached",
+        methods: ["GET"],
+        cacheTtlSeconds: 60,
+        upstream: {
+          baseUrl: `http://127.0.0.1:${address.port}`,
+          timeoutMs: 5000,
+          healthy: true
+        }
+      })
+    });
+    try {
+      const first = await app.inject({
+        method: "GET",
+        url: "/cached?scope=one",
+        headers: { "x-api-key": "ngw_live_test" }
+      });
+      await vi.waitFor(() => expect(cache.size).toBe(1));
+      const second = await app.inject({
+        method: "GET",
+        url: "/cached?scope=one",
+        headers: { "x-api-key": "ngw_live_test" }
+      });
+      expect(first.headers["x-nexus-cache"]).toBe("MISS");
+      expect(second.headers["x-nexus-cache"]).toBe("HIT");
+      expect(first.json()).toEqual({ version: 1 });
+      expect(second.json()).toEqual({ version: 1 });
+      expect(upstreamRequests).toBe(1);
+    } finally {
+      await app.close();
+      await new Promise<void>((resolve, reject) => {
+        upstream.close((error) => error ? reject(error) : resolve());
+      });
+    }
+  }, 15000);
+
   it("returns 400 when required body data is missing", async () => {
     const app = createApp();
     app.post(

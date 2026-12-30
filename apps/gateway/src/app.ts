@@ -42,7 +42,8 @@ import {
   hashApiKey,
   type TenantJwtVerifier
 } from "@nexus/auth";
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { Transform } from "node:stream";
 import type { GatewayEvent, RabbitMQClient } from "@nexus/rabbitmq";
 import {
   ResponseTransformSchema,
@@ -58,6 +59,8 @@ export interface AppDependencies {
   jwtVerifier?: TenantJwtVerifier;
   jwtTenantLookup?: (tenantId: string) => Promise<{ id: string; slug: string; active: boolean } | null>;
   redisConsume?: (key: string, limit: number, windowSeconds: number) => Promise<RateLimitResult>;
+  cacheGet?: (key: string) => Promise<string | null>;
+  cacheSet?: (key: string, value: string, ttlSeconds: number) => Promise<void>;
   routeLookup?: (tenantId: string, publicPath: string) => Promise<GatewayRouteLookup | null>;
   ratePolicyLookup?: (tenantId: string) => Promise<{ requests: number; windowSec: number } | null>;
   circuitBreaker?: CircuitBreaker;
@@ -80,6 +83,7 @@ export interface GatewayRouteLookup {
   methods: string[];
   balancingStrategy?: string;
   responseTransform?: ResponseTransform | null;
+  cacheTtlSeconds?: number;
   upstreamIds?: string[];
   upstream: { id?: string; baseUrl: string; timeoutMs: number; healthy: boolean; weight?: number } | null;
   upstreams?: LoadBalancingTarget[];
@@ -143,6 +147,29 @@ function secretsMatch(supplied: string, expected: string): boolean {
   return suppliedBuffer.length === expectedBuffer.length &&
     timingSafeEqual(suppliedBuffer, expectedBuffer);
 }
+
+function responseCacheKey(
+  tenantId: string,
+  apiKeyId: string,
+  request: import("fastify").FastifyRequest,
+  responseTransform: ResponseTransform | undefined
+): string {
+  const identity = JSON.stringify([
+    tenantId,
+    apiKeyId,
+    request.method,
+    request.url,
+    request.headers.accept ?? "",
+    responseTransform ?? null
+  ]);
+  return `nexus:response-cache:${createHash("sha256").update(identity).digest("hex")}`;
+}
+
+const responseCacheEntrySchema = z.object({
+  statusCode: z.number().int().min(200).max(299),
+  headers: z.record(z.string(), z.string()),
+  body: z.string()
+});
 
 export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   const app = Fastify({
@@ -1125,6 +1152,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       balancingStrategy: z.enum(["ROUND_ROBIN", "WEIGHTED_ROUND_ROBIN", "LEAST_CONNECTIONS"])
         .default("ROUND_ROBIN"),
       responseTransform: ResponseTransformSchema.optional(),
+      cacheTtlSeconds: z.number().int().min(0).max(3600).default(0),
       upstreamId: z.string().min(1).optional(),
       upstreamIds: z.array(z.string().min(1)).optional()
     }).parse(request.body);
@@ -1159,6 +1187,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
           publicPath: body.publicPath,
           methods: body.methods,
           balancingStrategy: body.balancingStrategy,
+          cacheTtlSeconds: body.cacheTtlSeconds,
           ...(body.responseTransform ? { responseTransform: body.responseTransform } : {}),
           upstreamId: upstreamIds[0],
           upstreamIds
@@ -1246,6 +1275,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       methods: string[];
       balancingStrategy?: string;
       responseTransform?: unknown;
+      cacheTtlSeconds?: number;
       upstreamIds?: string[];
       upstream: { id?: string; baseUrl: string; timeoutMs: number; healthy: boolean; weight?: number } | null;
       upstreams?: LoadBalancingTarget[];
@@ -1271,6 +1301,45 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         success: false,
         error: { code: "NOT_FOUND", message: "Gateway route not found" }
       });
+    }
+    const responseTransform = route.responseTransform
+      ? ResponseTransformSchema.parse(route.responseTransform)
+      : undefined;
+    const cacheTtlSeconds = route.cacheTtlSeconds ?? 0;
+    const canCache = cacheTtlSeconds > 0 && request.method === "GET";
+    let cacheKey: string | undefined;
+    if (canCache && request.auth) {
+      if (!dependencies.cacheGet || !dependencies.cacheSet) {
+        return reply.status(503).send({
+          success: false,
+          error: { code: "SERVICE_UNAVAILABLE", message: "Response cache is not configured" }
+        });
+      }
+      cacheKey = responseCacheKey(
+        request.auth.tenantId,
+        request.auth.apiKeyId,
+        request,
+        responseTransform
+      );
+      if (dependencies.cacheGet) {
+        try {
+          const cachedValue = await dependencies.cacheGet(cacheKey);
+          if (cachedValue) {
+            const cached = responseCacheEntrySchema.safeParse(JSON.parse(cachedValue));
+            if (cached.success) {
+              reply.header("x-nexus-cache", "HIT");
+              for (const [name, value] of Object.entries(cached.data.headers)) {
+                reply.header(name, value);
+              }
+              return reply.code(cached.data.statusCode).send(cached.data.body);
+            }
+            logger.warn({ cacheKey }, "Ignoring malformed gateway response cache entry");
+          }
+        } catch (error) {
+          logger.warn({ err: error }, "Gateway response cache lookup failed");
+        }
+      }
+      reply.header("x-nexus-cache", "MISS");
     }
     let candidates: LoadBalancingTarget[] = route.upstreams ?? [];
     if (candidates.length === 0 && route.upstreamIds?.length) {
@@ -1351,9 +1420,6 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     target.search = incoming.search;
 
     const upstreamStarted = Date.now();
-    const responseTransform = route.responseTransform
-      ? ResponseTransformSchema.parse(route.responseTransform)
-      : undefined;
     const releaseConnection = route.balancingStrategy === "LEAST_CONNECTIONS"
       ? trackUpstreamConnection(selected.id)
       : undefined;
@@ -1410,6 +1476,9 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         ) {
           delete safe["accept-encoding"];
         }
+        if (canCache) {
+          safe["accept-encoding"] = "identity";
+        }
         return injectTraceHeaders(safe);
       },
       timeout: selected.timeoutMs,
@@ -1444,64 +1513,123 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
             });
           }
         }
-        if (!responseTransform ||
-          (!Object.keys(responseTransform.renameFields).length &&
-            !responseTransform.removeFields.length)) {
-          upstreamReply.send(response.stream);
-          return;
-        }
-        const contentType = response.headers["content-type"];
-        if (typeof contentType !== "string" || !contentType.includes("application/json")) {
-          upstreamReply.code(502).send({
-            success: false,
-            error: { code: "BAD_GATEWAY", message: "Response transformation requires JSON" }
-          });
-          response.stream.destroy();
-          return;
-        }
-        const chunks: Buffer[] = [];
-        let totalBytes = 0;
-        let transformationFailed = false;
-        response.stream.on("data", (chunk: Buffer | string) => {
-          const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-          totalBytes += bytes.byteLength;
-          if (totalBytes > 1_048_576) {
-            transformationFailed = true;
+        const transformBody = Boolean(responseTransform &&
+          (Object.keys(responseTransform.renameFields).length ||
+            responseTransform.removeFields.length));
+        if (transformBody || canCache) {
+          const contentType = response.headers["content-type"];
+          const cacheControl = response.headers["cache-control"];
+          const cacheHeaders: Record<string, string> = {};
+          for (const name of ["content-type", "etag", "last-modified", "cache-control"]) {
+            const value = response.headers[name];
+            if (
+              typeof value === "string" &&
+              !(responseTransform?.removeHeaders.some((removed) => removed.toLowerCase() === name))
+            ) {
+              cacheHeaders[name] = value;
+            }
+          }
+          const cacheAllowed = canCache &&
+            response.statusCode >= 200 && response.statusCode < 300 &&
+            typeof contentType === "string" && contentType.includes("application/json") &&
+            !response.headers["set-cookie"] &&
+            !(typeof cacheControl === "string" && /(?:private|no-store|no-cache)/i.test(cacheControl)) &&
+            !(typeof response.headers.vary === "string" && response.headers.vary.trim() === "*");
+          if (!transformBody && !cacheAllowed) {
+            upstreamReply.send(response.stream);
+            return;
+          }
+          if (transformBody &&
+            (typeof contentType !== "string" || !contentType.includes("application/json"))) {
+            upstreamReply.code(502).send({
+              success: false,
+              error: { code: "BAD_GATEWAY", message: "Response transformation requires JSON" }
+            });
             response.stream.destroy();
-            upstreamReply.code(502).send({
-              success: false,
-              error: { code: "BAD_GATEWAY", message: "Response exceeds transformation size limit" }
-            });
             return;
           }
-          chunks.push(bytes);
-        });
-        response.stream.once("error", (error: Error) => {
-          if (!transformationFailed) {
-            logger.error({ err: error, requestId: request.id }, "Failed reading response for transformation");
-            upstreamReply.code(502).send({
-              success: false,
-              error: { code: "BAD_GATEWAY", message: "Could not transform upstream response" }
+          const chunks: Buffer[] = [];
+          let totalBytes = 0;
+          let transformationFailed = false;
+          const storeCache = (body: string): void => {
+            if (cacheAllowed && cacheKey && dependencies.cacheSet) {
+              void dependencies.cacheSet(cacheKey, JSON.stringify({
+                statusCode: response.statusCode,
+                headers: cacheHeaders,
+                body
+              }), cacheTtlSeconds).catch((error: unknown) => {
+                logger.warn({ err: error }, "Gateway response cache write failed");
+              });
+            }
+          };
+          if (transformBody && responseTransform) {
+            response.stream.on("data", (chunk: Buffer | string) => {
+              const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+              totalBytes += bytes.byteLength;
+              if (totalBytes > 1_048_576) {
+                transformationFailed = true;
+                response.stream.destroy();
+                upstreamReply.code(502).send({
+                  success: false,
+                  error: { code: "BAD_GATEWAY", message: "Response exceeds transformation size limit" }
+                });
+                return;
+              }
+              chunks.push(bytes);
             });
-          }
-        });
-        response.stream.once("end", () => {
-          if (transformationFailed) {
-            return;
-          }
-          try {
-            upstreamReply.send(transformJsonResponse(
-              Buffer.concat(chunks).toString("utf8"),
-              responseTransform
-            ));
-          } catch (error) {
-            logger.warn({ err: error, requestId: request.id }, "Upstream response transformation failed");
-            upstreamReply.code(502).send({
-              success: false,
-              error: { code: "BAD_GATEWAY", message: "Could not transform upstream response" }
+            response.stream.once("error", (error: Error) => {
+              if (!transformationFailed) {
+                logger.error({ err: error, requestId: request.id }, "Failed reading upstream JSON response");
+                upstreamReply.code(502).send({
+                  success: false,
+                  error: { code: "BAD_GATEWAY", message: "Could not transform upstream response" }
+                });
+              }
             });
+            response.stream.once("end", () => {
+              if (transformationFailed) {
+                return;
+              }
+              try {
+                const outgoingBody = transformJsonResponse(
+                  Buffer.concat(chunks).toString("utf8"),
+                  responseTransform
+                );
+                storeCache(outgoingBody);
+                upstreamReply.send(outgoingBody);
+              } catch (error) {
+                logger.warn({ err: error, requestId: request.id }, "Upstream response transformation failed");
+                upstreamReply.code(502).send({
+                  success: false,
+                  error: { code: "BAD_GATEWAY", message: "Could not transform upstream response" }
+                });
+              }
+            });
+          } else {
+            const output = new Transform({
+              transform(chunk: Buffer | string, _encoding, callback) {
+                const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                totalBytes += bytes.byteLength;
+                if (totalBytes <= 1_048_576) {
+                  chunks.push(bytes);
+                } else {
+                  chunks.length = 0;
+                }
+                callback(null, chunk);
+              }
+            });
+            output.once("end", () => {
+              if (totalBytes <= 1_048_576) {
+                storeCache(Buffer.concat(chunks).toString("utf8"));
+              }
+            });
+            response.stream.once("error", (error: Error) => output.destroy(error));
+            response.stream.pipe(output);
+            upstreamReply.send(output);
           }
-        });
+          return;
+        }
+        upstreamReply.send(response.stream);
       },
       onError: (response, error) => {
         metrics.recordUpstreamResponse(Date.now() - upstreamStarted, true);
