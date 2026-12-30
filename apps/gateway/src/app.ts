@@ -53,6 +53,7 @@ import {
   transformJsonResponse,
   type ResponseTransform
 } from "./proxy/response-transform.js";
+import { isClientIpAllowed, isIpNetwork } from "./security/ip-filter.js";
 
 export interface AppDependencies {
   databaseCheck?: () => Promise<boolean>;
@@ -79,7 +80,6 @@ export interface AppDependencies {
   stickySessionSecret?: string;
   corsOrigins?: string[];
 }
-
 export interface RateLimitResult {
   allowed: boolean;
   count: number;
@@ -96,6 +96,8 @@ export interface GatewayRouteLookup {
   upstreamIds?: string[];
   upstream: { id?: string; baseUrl: string; timeoutMs: number; healthy: boolean; weight?: number } | null;
   upstreams?: LoadBalancingTarget[];
+  allowedIps?: string[];
+  deniedIps?: string[];
 }
 
 export interface ApiKeyLookup {
@@ -186,7 +188,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
   const app = Fastify({
     loggerInstance: logger as FastifyBaseLogger,
     bodyLimit: 1_048_576,
-    requestTimeout: 30_000
+    requestTimeout: 30_000,
+    trustProxy: env.TRUST_PROXY.length ? env.TRUST_PROXY : false
   });
   const agentOptions = {
     keepAlive: env.UPSTREAM_KEEP_ALIVE,
@@ -1199,6 +1202,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         .default("ROUND_ROBIN"),
       responseTransform: ResponseTransformSchema.optional(),
       cacheTtlSeconds: z.number().int().min(0).max(3600).default(0),
+      allowedIps: z.array(z.string().refine(isIpNetwork, "Expected an IP address or CIDR")).default([]),
+      deniedIps: z.array(z.string().refine(isIpNetwork, "Expected an IP address or CIDR")).default([]),
       upstreamId: z.string().min(1).optional(),
       upstreamIds: z.array(z.string().min(1)).optional()
     }).parse(request.body);
@@ -1234,6 +1239,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
           methods: body.methods,
           balancingStrategy: body.balancingStrategy,
           cacheTtlSeconds: body.cacheTtlSeconds,
+          allowedIps: body.allowedIps,
+          deniedIps: body.deniedIps,
           ...(body.responseTransform ? { responseTransform: body.responseTransform } : {}),
           upstreamId: upstreamIds[0],
           upstreamIds
@@ -1322,6 +1329,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       balancingStrategy?: string;
       responseTransform?: unknown;
       cacheTtlSeconds?: number;
+      allowedIps?: string[];
+      deniedIps?: string[];
       upstreamIds?: string[];
       upstream: { id?: string; baseUrl: string; timeoutMs: number; healthy: boolean; weight?: number } | null;
       upstreams?: LoadBalancingTarget[];
@@ -1346,6 +1355,12 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       return reply.status(404).send({
         success: false,
         error: { code: "NOT_FOUND", message: "Gateway route not found" }
+      });
+    }
+    if (!isClientIpAllowed(request.ip, route.allowedIps ?? [], route.deniedIps ?? [])) {
+      return reply.status(403).send({
+        success: false,
+        error: { code: "FORBIDDEN", message: "Client IP is not allowed for this route" }
       });
     }
     const responseTransform = route.responseTransform

@@ -370,6 +370,44 @@ describe("gateway HTTP integration", () => {
     await app.close();
   });
 
+  it("denies authenticated route requests from blocked client networks", async () => {
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-ip",
+        tenantId: "tenant-ip",
+        tenant: { id: "tenant-ip", slug: "tenant-ip", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => ({
+        allowed: true,
+        count: 1,
+        remaining: 99,
+        resetSeconds: 60
+      }),
+      ratePolicyLookup: async () => null,
+      routeLookup: async () => ({
+        publicPath: "/ip-locked",
+        methods: ["GET"],
+        deniedIps: ["127.0.0.0/8"],
+        upstream: {
+          baseUrl: "http://127.0.0.1:1",
+          timeoutMs: 1000,
+          healthy: true
+        }
+      })
+    });
+    const response = await app.inject({
+      method: "GET",
+      url: "/ip-locked",
+      headers: { "x-api-key": "ngw_live_test" }
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(response.json().error.message).toContain("Client IP");
+    await app.close();
+  });
+
   it("writes upstream failure events for proxy connection errors", async () => {
     const events: Array<{ type: string; serviceId: string; tenantId: string }> = [];
     const app = createApp({

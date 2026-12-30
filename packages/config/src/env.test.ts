@@ -117,4 +117,10 @@ describe("parseEnvironment", () => {
       ])
     })).toThrow("ids and keys must be unique");
   });
+
+  it("parses an explicit trusted proxy list", () => {
+    expect(parseEnvironment({
+      TRUST_PROXY: "10.0.0.10, 10.0.0.11"
+    }).TRUST_PROXY).toEqual(["10.0.0.10", "10.0.0.11"]);
+  });
 });

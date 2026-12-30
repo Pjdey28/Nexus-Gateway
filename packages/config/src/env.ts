@@ -15,6 +15,9 @@ const EnvironmentSchema = z
     SERVICE_ROLE: z.enum(["gateway", "worker"]).default("gateway"),
     PORT: z.coerce.number().int().positive().max(65535).default(3000),
     HOST: z.string().trim().min(1).default("0.0.0.0"),
+    TRUST_PROXY: z.string().default("").transform((value) =>
+      value.split(",").map((entry) => entry.trim()).filter(Boolean)
+    ),
     LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
     DATABASE_URL: z.string().trim().optional(),
     REDIS_HOST: z.string().trim().min(1).default("127.0.0.1"),
@@ -220,6 +223,7 @@ export interface Environment {
   SERVICE_ROLE: "gateway" | "worker";
   PORT: number;
   HOST: string;
+  TRUST_PROXY: string[];
   LOG_LEVEL: "fatal" | "error" | "warn" | "info" | "debug" | "trace";
   DATABASE_URL: string;
   REDIS_HOST: string;
