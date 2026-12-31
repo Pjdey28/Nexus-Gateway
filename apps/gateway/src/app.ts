@@ -319,7 +319,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       };
       if (reply.statusCode === 429) {
         await enqueueGatewayEvent({
-          id: requestFields.id,
+          id: randomUUID(),
           type: "rate_limit.exceeded",
           occurredAt,
           tenantId: request.auth.tenantId,
@@ -1265,7 +1265,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       });
     }
     const upstreamIds = body.upstreamIds?.length
-      ? body.upstreamIds
+      ? [...new Set(body.upstreamIds)]
       : body.upstreamId
         ? [body.upstreamId]
         : [];

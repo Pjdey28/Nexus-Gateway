@@ -343,8 +343,8 @@ describe("gateway HTTP integration", () => {
     await app.close();
   });
 
-  it("writes a rate-limit event when an authenticated request is rejected", async () => {
-    const events: Array<{ type: string; tenantId: string; requestId: string }> = [];
+  it("writes a rate-limit event with a distinct ID when an authenticated request is rejected", async () => {
+    const events: Array<{ id: string; type: string; tenantId: string; requestId: string }> = [];
     const app = createApp({
       apiKeyLookup: async () => ({
         id: "key-1",
@@ -361,13 +361,12 @@ describe("gateway HTTP integration", () => {
       }),
       ratePolicyLookup: async () => null,
       enqueueEvent: async (event) => {
-        if (event.type === "rate_limit.exceeded") {
-          events.push({
-            type: event.type,
-            tenantId: event.tenantId,
-            requestId: event.requestId
-          });
-        }
+        events.push({
+          id: event.id,
+          type: event.type,
+          tenantId: "tenantId" in event ? (event.tenantId ?? "") : "",
+          requestId: "requestId" in event ? (event.requestId ?? "") : ""
+        });
       }
     });
     const response = await app.inject({
@@ -377,7 +376,8 @@ describe("gateway HTTP integration", () => {
     });
 
     expect(response.statusCode).toBe(429);
-    expect(events).toHaveLength(1);
+    expect(events.map((event) => event.type)).toEqual(["rate_limit.exceeded", "request.failed"]);
+    expect(new Set(events.map((event) => event.id)).size).toBe(2);
     expect(events[0]).toMatchObject({
       type: "rate_limit.exceeded",
       tenantId: "tenant-1"
