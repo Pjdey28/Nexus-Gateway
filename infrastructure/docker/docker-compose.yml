@@ -161,9 +161,12 @@ services:
     image: prom/prometheus:v3.5.0
     profiles: ["observability"]
     restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
     command:
-      - --config.file=/etc/prometheus/prometheus.yml
-      - --config.expand-env
+      - |
+        umask 077
+        printf '%s' "$$ADMIN_API_KEY" > /tmp/prometheus-admin-token
+        exec /bin/prometheus --config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus
     environment:
       ADMIN_API_KEY: ${ADMIN_API_KEY:-}
     volumes:

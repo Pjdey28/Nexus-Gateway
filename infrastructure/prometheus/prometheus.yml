@@ -10,7 +10,7 @@ scrape_configs:
     metrics_path: /metrics/prometheus
     authorization:
       type: Bearer
-      credentials: ${ADMIN_API_KEY}
+      credentials_file: /tmp/prometheus-admin-token
     static_configs:
       - targets:
           - gateway:3000
