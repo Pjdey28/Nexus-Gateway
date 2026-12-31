@@ -1,37 +1,45 @@
-# Production deployment
+# Production Deployment
 
-This repository does not contain production credentials. Deploy only after creating the managed services and adding each secret in the provider's secret manager; do not copy local `.env` values into source control.
+## Recommended Layout
 
-## Suggested provider layout
+- **Gateway (Render Web Service):** Build from `infrastructure/docker/Dockerfile`. Use the default start command (`pnpm prisma:migrate:deploy && node apps/gateway/dist/index.js`), health check `/ready`, port `3000`, `NODE_ENV=production`, `SERVICE_ROLE=gateway`.
+- **Worker (Render Background Worker):** Build from the same image. Override start command to `node apps/worker/dist/index.js`, `NODE_ENV=production`, `SERVICE_ROLE=worker`.
+- **Dashboard (Vercel):** Root directory `apps/dashboard`, build command `pnpm build`, output directory `dist`. Set `VITE_API_URL` to the public gateway origin and add the exact Vercel HTTPS origin to the gateway's `CORS_ORIGINS`.
+- **PostgreSQL 17+:** Managed TLS-enabled database (`DATABASE_URL`).
+- **Redis:** Managed TLS-enabled instance (`REDIS_TLS=true`).
+- **RabbitMQ:** Managed or private-network AMQPS broker (`RABBITMQ_TLS=true`, port `5671`, private `RABBITMQ_MANAGEMENT_URL`). Do not expose AMQP or management ports publicly.
 
-- **API:** Render Web Service, using the `infrastructure/docker/Dockerfile` container. Configure the health check as `/ready`, expose port `3000`, and set the service start command to the image default so Prisma migrations run before the gateway starts.
-- **Dashboard:** Vercel project rooted at `apps/dashboard`. Set the build-time `VITE_API_URL` to the public API origin and set the gateway's exact `CORS_ORIGINS` to the dashboard origin. The admin key is entered in the dashboard and held only in page memory.
-- **Database:** managed PostgreSQL 17 or newer. Set `DATABASE_URL` to the provider's TLS-enabled connection URL.
-- **Rate limits and circuits:** managed Redis with TLS enabled. Configure `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, and `REDIS_TLS=true`.
-- **Upstream connections:** HTTP keep-alive is enabled by default with a per-process socket pool. Tune `UPSTREAM_MAX_SOCKETS`, `UPSTREAM_KEEP_ALIVE_MSECS`, or disable reuse with `UPSTREAM_KEEP_ALIVE=false` when required by an upstream. `STICKY_SESSION_SECRET` (32+ characters) is required when a route selects `STICKY_SESSION`; the gateway uses signed, HttpOnly, SameSite cookies scoped to that route.
-- **Service discovery and health:** registered upstreams are discovered from PostgreSQL; the gateway probes each upstream's configured `healthCheckPath` (default `/health`) and persists health changes. Two consecutive probe failures mark an upstream unhealthy; a successful probe restores it. Tune `UPSTREAM_HEALTH_CHECK_INTERVAL_MS` and `UPSTREAM_HEALTH_CHECK_TIMEOUT_MS` for the upstream fleet.
-- **Compression:** the gateway negotiates response compression for payloads over 1 KiB when the client advertises a supported encoding. Streaming responses remain streamed through the compressor.
-- **Required gateway secrets:** `ADMIN_API_KEY` (at least 16 characters), `API_KEY_PEPPER` (at least 32 characters), the database URL, and Redis credentials. Rotate them through the respective secret managers.
-- **Administrator RBAC:** keep the legacy `ADMIN_API_KEY` for full administrator access, or configure `ADMIN_CREDENTIALS` as a JSON array of unique `{ "id", "key", "role" }` records. Roles are `viewer` (read-only), `operator` (route/upstream/rate-limit configuration), and `admin` (all management actions). Keep credential keys in the provider secret manager.
-- **JWT/OIDC resource-server support:** optionally set `OIDC_DISCOVERY_URL` and `OIDC_AUDIENCE` together to use provider discovery, or configure `JWT_JWKS_URL`, `JWT_ISSUER`, and `JWT_AUDIENCE` together. The gateway verifies RS256/ES256 bearer tokens and requires a tenant ID claim (default `tenant_id`) plus `sub` and `exp`. It validates provider-issued tokens; it does not host OAuth login or issue tokens, so use your identity provider for those flows.
-- **CORS:** set `CORS_ORIGINS` to exact HTTPS dashboard origins. Never use `*` for an authenticated management console.
-- **IP filtering:** routes may specify `allowedIps` and/or `deniedIps` as IPs or CIDRs; deny rules take precedence. `request.ip` does not trust forwarding headers by default. If deployed behind a proxy, set `TRUST_PROXY` to the exact trusted proxy IPs only; never trust arbitrary client-provided `X-Forwarded-For`.
-- **Tracing:** optionally point `OTEL_EXPORTER_OTLP_ENDPOINT` to the provider's private OTLP/HTTP collector. Do not expose collector ingestion ports publicly.
+## Release Checklist
 
-Apply database changes using the release image's migration step (`pnpm prisma:migrate:deploy`); do not use `prisma migrate dev` in production. Ensure the database backup and restore procedure is tested before first deployment.
+1. Generate distinct production values for `API_KEY_PEPPER` (32+ chars), `STICKY_SESSION_SECRET` (32+ chars), `ADMIN_API_KEY` (16+ chars) and/or `ADMIN_CREDENTIALS`, and database/Redis/RabbitMQ credentials.
+2. Set `CORS_ORIGINS` to exact HTTPS origins (required for `HttpOnly` cookie sessions with `Access-Control-Allow-Credentials: true`).
+3. If deployed behind a load balancer or reverse proxy, set `TRUST_PROXY` to the proxy IP(s) so IP filtering uses the real client IP.
+4. For JWT/OIDC, configure HTTPS `OIDC_DISCOVERY_URL` + `OIDC_AUDIENCE` (or `JWT_JWKS_URL` + `JWT_ISSUER` + `JWT_AUDIENCE`).
+5. Optionally point `OTEL_EXPORTER_OTLP_ENDPOINT` to a private OTLP/HTTP collector.
+6. Ensure `DATABASE_TEST_INTEGRATION` and `RABBITMQ_TEST_INTEGRATION` remain unset/`false`.
+7. Never run `docker compose down -v` or `prisma migrate dev` against production data.
 
-The `container.yml` workflow builds on pushes and supports manual dispatch. Set repository variable `ENABLE_CONTAINER_PUBLISH=true` only after granting the workflow `packages: write` permission; otherwise it builds without publishing. After the image publish succeeds, the manual `deploy.yml` workflow can trigger Render from `main`; it requires `RENDER_DEPLOY_HOOK` in a protected GitHub `production` environment. Configure the provider's webhook outside source control; no deploy hook is configured by default.
+## CI/CD Workflows
 
-## Local setup and verification
+- `.github/workflows/ci.yml`: Runs Prisma validate/migrate, workspace build, typecheck, lint, unit + Postgres/RabbitMQ integration tests, `pnpm audit --prod --audit-level high`, and Docker image build on PRs and pushes to `main`.
+- `.github/workflows/container.yml`: Publishes to GHCR when repository variable `ENABLE_CONTAINER_PUBLISH=true`.
+- `.github/workflows/deploy.yml`: Manual `workflow_dispatch` trigger calling `RENDER_DEPLOY_HOOK` from a protected `production` GitHub environment.
 
-1. Copy `.env.example` to `.env` and edit the file. Set distinct values for `POSTGRES_PASSWORD`, `RABBITMQ_PASSWORD`, `ADMIN_API_KEY` (at least 16 characters), and `API_KEY_PEPPER` (at least 32 characters). Keep credentials in `.env` or a secret manager; do not put them in commands, source control, or dashboard build variables.
-2. From the repository root, run `pnpm install`, `pnpm docker:config`, then `pnpm docker:up`. The gateway runs Prisma migrations before starting; the separate worker waits for the gateway and consumes events. Check `pnpm docker:ps` and `pnpm docker:logs`.
-3. Confirm `http://localhost:3000/ready` reports PostgreSQL, Redis, and RabbitMQ as ready. Open RabbitMQ management at `http://localhost:15672` (local loopback only) and the dashboard at `http://127.0.0.1:5173` after running `pnpm --filter dashboard dev`. Connect the dashboard using `ADMIN_API_KEY` from `.env`; RabbitMQ credentials stay server-side.
-4. In the dashboard, create a tenant and API key, add upstreams that are reachable from the gateway container, create a route to them, and send requests through the route using the new tenant API key. Route registration accepts `balancingStrategy` values `ROUND_ROBIN`, `WEIGHTED_ROUND_ROBIN`, `CANARY`, `BLUE_GREEN`, `LEAST_CONNECTIONS`, and `STICKY_SESSION`. Set `retryCount` from 0 to 5 to retry eligible bodyless `GET`, `HEAD`, and `OPTIONS` requests on upstream transport errors or 502/503/504 responses; request bodies and non-idempotent methods are never replayed. Set `requireRequestSignature: true` on routes that need HMAC request signing; send `X-Nexus-Timestamp` as Unix seconds and `X-Nexus-Signature` as base64url HMAC-SHA256 using the API key. Sign the canonical UTF-8 message `{timestamp}\\n{UPPERCASE_METHOD}\\n{path_and_query}\\n{body_sha256_hex}`; the body hash is SHA-256 of empty bytes for no body, raw UTF-8 for string bodies, and compact `JSON.stringify` UTF-8 for parsed JSON values. Timestamps outside the default 300-second window are rejected. For canary traffic, configure each upstream's relative weight when creating it or update it with `PATCH /admin/tenants/{tenantId}/upstreams/{upstreamId}` using an admin credential; for example, weights `9` and `1` direct approximately 90% and 10% of requests to the respective upstreams. Blue-green routes require at least two upstreams and initially activate the first; switch traffic with `PUT /admin/tenants/{tenantId}/routes/{routeId}/blue-green` and a JSON body containing the selected attached `activeUpstreamId`. Optional `responseTransform` settings can remove response headers/JSON fields and rename top-level JSON fields; transformation is limited to 1 MiB JSON responses. Set `cacheTtlSeconds` from 1 to 3600 to cache eligible JSON GET responses in Redis; responses with private/no-store/no-cache directives or cookies are not cached. Check persisted request analytics, audit events, and the RabbitMQ page. The RabbitMQ panel refreshes every 10 seconds and reports queue counts from the broker management API, worker failures/retries from PostgreSQL, and pending outbox events.
-5. To verify durable behavior during a broker outage, run `docker compose --env-file .env -f infrastructure/docker/docker-compose.yml stop rabbitmq`, send an authenticated request, and observe the gateway readiness become degraded and the dashboard's pending outbox count increase. Restore RabbitMQ with the matching `start rabbitmq` command; the gateway and worker reconnect, publish the pending events, and the outbox count drains. Do not remove Docker volumes while testing recovery.
-6. To run database and broker integration tests without entering a password in the shell, set `RABBITMQ_TEST_INTEGRATION=true` and `DATABASE_TEST_INTEGRATION=true` in `.env` while the local stack is running. Then run `pnpm --filter @nexus/rabbitmq test` and `pnpm --filter worker test`; the tests read connection settings from `.env` and exercise confirmed publishing, acknowledgements, retry/DLQ routing, reconnection, shutdown, outbox delivery, PostgreSQL event persistence, and duplicate-delivery idempotency.
-7. Run the repository checks with `pnpm prisma:generate`, `pnpm exec prisma validate`, `pnpm build`, `pnpm typecheck`, `pnpm lint`, and `pnpm test`. For local Prometheus and Grafana, run `pnpm docker:observability`; they are bound to loopback. RabbitMQ metrics are scraped internally on port `15692`.
+## Smoke Load Test
 
-The Compose file binds local AMQP and management ports to `127.0.0.1` only. In production, do not publish RabbitMQ ports; use a private service network or a managed broker reachable from both gateway and worker. Configure `RABBITMQ_TLS=true` with the provider's TLS port (commonly `5671`), a private `RABBITMQ_MANAGEMENT_URL`, and broker credentials in the provider's secret manager. The management API is queried only by the authenticated gateway backend and its credentials are never sent to the browser.
+`tests/load/gateway.js` provides a bounded k6 baseline (max 25 VUs, 50s, thresholds: `p(95)<500ms`, `<1%` failure):
 
-Deploy the gateway and worker from the same built image as separate services. Run `pnpm prisma:migrate:deploy` once as a release/migration job before switching traffic. Keep the gateway's default command for gateway instances; set the worker start command to `node apps/worker/dist/index.js`. Give both services the same database and RabbitMQ configuration, but only the gateway needs Redis and the administrator API key. Configure a persistent RabbitMQ volume for self-hosted deployments, health checks, alerts for growing outbox/retry/dead-letter queues, and a tested backup/restore procedure. Do not use `docker compose down -v` on data-bearing environments.
+```powershell
+$env:BASE_URL = "http://127.0.0.1:3000"
+$env:VUS = "5"
+k6 run --include-system-env-vars tests/load/gateway.js
+```
+
+To test a proxied route against an authorized staging target, also set `ALLOW_EXTERNAL_TARGET=true`, `PROXY_PATH`, and `API_KEY`, then clear `API_KEY` after the run.
+
+## Broker Outage Recovery Check
+
+1. Stop RabbitMQ: `docker compose --env-file .env -f infrastructure/docker/docker-compose.yml stop rabbitmq`
+2. Confirm `GET /ready` returns `503` with `rabbitmq: unavailable`.
+3. Send an authenticated request and confirm the dashboard **RabbitMQ** tab shows `Pending outbox` increasing.
+4. Restart RabbitMQ with `start rabbitmq` and confirm `Pending outbox` drains to `0` and `/ready` returns `200`.
