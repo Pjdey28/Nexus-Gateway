@@ -73,6 +73,7 @@ interface Upstream {
   id: string;
   name: string;
   baseUrl: string;
+  healthCheckPath: string;
   weight: number;
   timeoutMs: number;
   healthy: boolean;
@@ -87,6 +88,10 @@ interface GatewayRoute {
   methods: string[];
   upstreamId: string | null;
   upstreamIds: string[];
+  balancingStrategy: string;
+  activeUpstreamId: string | null;
+  retryCount: number;
+  requireRequestSignature: boolean;
   active: boolean;
   createdAt: string;
 }
@@ -628,6 +633,7 @@ function App() {
   async function createUpstream(input: {
     name: string;
     baseUrl: string;
+    healthCheckPath: string;
     weight: number;
     timeoutMs: number;
   }) {
@@ -651,11 +657,58 @@ function App() {
     }
   }
 
+  async function updateUpstreamWeight(upstreamId: string, weight: number) {
+    if (!activeTenantId) return;
+    setBusy(true);
+    try {
+      await request(
+        `/admin/tenants/${encodeURIComponent(activeTenantId)}/upstreams/${encodeURIComponent(upstreamId)}`,
+        adminKey,
+        { method: "PATCH", body: JSON.stringify({ weight }) },
+      );
+      await loadTenant(activeTenantId);
+      setNotice({ tone: "good", title: "Canary weight updated", detail: `New relative weight: ${weight}.` });
+    } catch (error) {
+      setNotice({
+        tone: "bad",
+        title: "Canary weight was not updated",
+        detail: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function switchBlueGreen(routeId: string, activeUpstreamId: string) {
+    if (!activeTenantId) return;
+    setBusy(true);
+    try {
+      await request(
+        `/admin/tenants/${encodeURIComponent(activeTenantId)}/routes/${encodeURIComponent(routeId)}/blue-green`,
+        adminKey,
+        { method: "PUT", body: JSON.stringify({ activeUpstreamId }) },
+      );
+      await loadTenant(activeTenantId);
+      setNotice({ tone: "good", title: "Blue-green traffic switched" });
+    } catch (error) {
+      setNotice({
+        tone: "bad",
+        title: "Blue-green traffic was not switched",
+        detail: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function createRoute(input: {
     name: string;
     publicPath: string;
     methods: string[];
     upstreamIds: string[];
+    balancingStrategy: string;
+    retryCount: number;
+    requireRequestSignature: boolean;
   }) {
     if (!activeTenantId) return;
     setBusy(true);
@@ -1016,6 +1069,8 @@ function App() {
                   busy={busy}
                   onCreateUpstream={createUpstream}
                   onCreateRoute={createRoute}
+                  onUpdateUpstreamWeight={updateUpstreamWeight}
+                  onSwitchBlueGreen={switchBlueGreen}
                   onGoTenants={() => setPage("tenants")}
                 />
               )}
@@ -1750,6 +1805,8 @@ function RoutingPage({
   busy,
   onCreateUpstream,
   onCreateRoute,
+  onUpdateUpstreamWeight,
+  onSwitchBlueGreen,
   onGoTenants,
 }: {
   tenant: Tenant | undefined;
@@ -1759,6 +1816,7 @@ function RoutingPage({
   onCreateUpstream: (input: {
     name: string;
     baseUrl: string;
+    healthCheckPath: string;
     weight: number;
     timeoutMs: number;
   }) => Promise<void>;
@@ -1767,17 +1825,27 @@ function RoutingPage({
     publicPath: string;
     methods: string[];
     upstreamIds: string[];
+    balancingStrategy: string;
+    retryCount: number;
+    requireRequestSignature: boolean;
   }) => Promise<void>;
+  onUpdateUpstreamWeight: (upstreamId: string, weight: number) => Promise<void>;
+  onSwitchBlueGreen: (routeId: string, activeUpstreamId: string) => Promise<void>;
   onGoTenants: () => void;
 }) {
   const [upstreamName, setUpstreamName] = useState("");
   const [baseUrl, setBaseUrl] = useState("");
+  const [healthCheckPath, setHealthCheckPath] = useState("/health");
   const [weight, setWeight] = useState("1");
   const [timeoutMs, setTimeoutMs] = useState("10000");
   const [routeName, setRouteName] = useState("");
   const [publicPath, setPublicPath] = useState("");
   const [methods, setMethods] = useState<string[]>(["GET"]);
   const [upstreamIds, setUpstreamIds] = useState<string[]>([]);
+  const [balancingStrategy, setBalancingStrategy] = useState("ROUND_ROBIN");
+  const [retryCount, setRetryCount] = useState("0");
+  const [requireRequestSignature, setRequireRequestSignature] = useState(false);
+  const [activeUpstreamSelections, setActiveUpstreamSelections] = useState<Record<string, string>>({});
 
   if (!tenant) return <TenantRequired feature="Routing configuration" onGoTenants={onGoTenants} />;
 
@@ -1786,11 +1854,13 @@ function RoutingPage({
     void onCreateUpstream({
       name: upstreamName.trim(),
       baseUrl: baseUrl.trim(),
+      healthCheckPath: healthCheckPath.trim(),
       weight: Number(weight),
       timeoutMs: Number(timeoutMs),
     });
     setUpstreamName("");
     setBaseUrl("");
+    setHealthCheckPath("/health");
     setWeight("1");
     setTimeoutMs("10000");
   }
@@ -1802,11 +1872,17 @@ function RoutingPage({
       publicPath: publicPath.startsWith("/") ? publicPath.trim() : `/${publicPath.trim()}`,
       methods,
       upstreamIds,
+      balancingStrategy,
+      retryCount: Number(retryCount),
+      requireRequestSignature,
     });
     setRouteName("");
     setPublicPath("");
     setMethods(["GET"]);
     setUpstreamIds([]);
+    setBalancingStrategy("ROUND_ROBIN");
+    setRetryCount("0");
+    setRequireRequestSignature(false);
   }
 
   function toggleMethod(method: string) {
@@ -1837,6 +1913,15 @@ function RoutingPage({
                 value={baseUrl}
                 onChange={(event) => setBaseUrl(event.target.value)}
                 placeholder="https://api.example.com"
+                required
+              />
+            </Field>
+            <Field label="Health check path" hint="A successful 2xx GET keeps this upstream eligible for traffic.">
+              <input
+                value={healthCheckPath}
+                onChange={(event) => setHealthCheckPath(event.target.value)}
+                placeholder="/health"
+                pattern="\/[A-Za-z0-9._~\/-]*"
                 required
               />
             </Field>
@@ -1901,6 +1986,42 @@ function RoutingPage({
                 ))}
               </div>
             </Field>
+            <div className="form-row">
+              <Field label="Traffic strategy">
+                <select
+                  value={balancingStrategy}
+                  onChange={(event) => setBalancingStrategy(event.target.value)}
+                >
+                  <option value="ROUND_ROBIN">Round robin</option>
+                  <option value="WEIGHTED_ROUND_ROBIN">Weighted round robin</option>
+                  <option value="LEAST_CONNECTIONS">Least connections</option>
+                  <option value="CANARY">Canary by upstream weight</option>
+                  <option value="BLUE_GREEN">Blue-green deployment</option>
+                  <option value="STICKY_SESSION">Sticky sessions</option>
+                </select>
+              </Field>
+              <Field label="Retry count" hint="Bodyless GET/HEAD/OPTIONS only, up to 5 attempts.">
+                <input
+                  type="number"
+                  min="0"
+                  max="5"
+                  value={retryCount}
+                  onChange={(event) => setRetryCount(event.target.value)}
+                  required
+                />
+              </Field>
+            </div>
+            <label className="flex items-start gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={requireRequestSignature}
+                onChange={(event) => setRequireRequestSignature(event.target.checked)}
+              />
+              <span>
+                <strong>Require signed requests</strong>
+                <small className="block">Require timestamped HMAC signatures made with the tenant API key.</small>
+              </span>
+            </label>
             <Field
               label="Upstream targets"
               hint="Select multiple targets to enable load balancing."
@@ -1935,7 +2056,12 @@ function RoutingPage({
             <button
               className="button button-primary"
               type="submit"
-              disabled={busy || !upstreamIds.length || !methods.length}
+              disabled={
+                busy ||
+                !upstreamIds.length ||
+                !methods.length ||
+                (["CANARY", "BLUE_GREEN"].includes(balancingStrategy) && upstreamIds.length < 2)
+              }
             >
               <RouteIcon size={16} /> Publish route
             </button>
@@ -1956,6 +2082,7 @@ function RoutingPage({
                   <th>Public path</th>
                   <th>Methods</th>
                   <th>Targets</th>
+                  <th>Traffic policy</th>
                   <th>Status</th>
                 </tr>
               </thead>
@@ -1981,10 +2108,62 @@ function RoutingPage({
                       {(route.upstreamIds.length || (route.upstreamId ? 1 : 0)) === 1 ? "" : "s"}
                     </td>
                     <td>
-                      <StatusBadge
-                        label={route.active ? "Active" : "Paused"}
-                        tone={route.active ? "good" : "warning"}
-                      />
+                      <div className="table-primary">
+                        {route.balancingStrategy.replaceAll("_", " ")}
+                      </div>
+                      <div className="table-secondary">
+                        {route.retryCount} retries
+                        {route.requireRequestSignature ? " · signed requests" : ""}
+                      </div>
+                    </td>
+                    <td>
+                      <div className="route-deployment-status">
+                        <StatusBadge
+                          label={route.active ? "Active" : "Paused"}
+                          tone={route.active ? "good" : "warning"}
+                        />
+                        {route.balancingStrategy === "BLUE_GREEN" && (() => {
+                          const targetIds = route.upstreamIds.length
+                            ? route.upstreamIds
+                            : route.upstreamId
+                              ? [route.upstreamId]
+                              : [];
+                          const activeId = activeUpstreamSelections[route.id] ??
+                            route.activeUpstreamId ??
+                            targetIds[0] ??
+                            "";
+                          return (
+                            <form
+                              className="mt-2 flex flex-wrap items-center gap-2"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                if (activeId) void onSwitchBlueGreen(route.id, activeId);
+                              }}
+                            >
+                              <select
+                                aria-label={`Active deployment for ${route.name}`}
+                                className="min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm"
+                                value={activeId}
+                                onChange={(event) => setActiveUpstreamSelections((current) => ({
+                                  ...current,
+                                  [route.id]: event.target.value,
+                                }))}
+                              >
+                                {upstreams
+                                  .filter((upstream) => targetIds.includes(upstream.id))
+                                  .map((upstream) => (
+                                    <option key={upstream.id} value={upstream.id}>
+                                      {upstream.name}
+                                    </option>
+                                  ))}
+                              </select>
+                              <button className="button button-outline button-small" type="submit" disabled={busy}>
+                                Switch
+                              </button>
+                            </form>
+                          );
+                        })()}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -2027,6 +2206,35 @@ function RoutingPage({
                     Timeout <strong>{upstream.timeoutMs} ms</strong>
                   </span>
                 </div>
+                <form
+                  className="mt-3 flex flex-wrap items-end gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const form = new FormData(event.currentTarget);
+                    const nextWeight = Number(form.get("weight"));
+                    if (Number.isInteger(nextWeight) && nextWeight >= 1 && nextWeight <= 100) {
+                      void onUpdateUpstreamWeight(upstream.id, nextWeight);
+                    }
+                  }}
+                >
+                  <label>
+                    Canary weight
+                    <input
+                      key={`${upstream.id}-${upstream.weight}`}
+                      name="weight"
+                      type="number"
+                      min="1"
+                      max="100"
+                      step="1"
+                      defaultValue={upstream.weight}
+                      aria-label={`Canary weight for ${upstream.name}`}
+                      required
+                    />
+                  </label>
+                  <button className="button button-outline button-small" type="submit" disabled={busy}>
+                    Save weight
+                  </button>
+                </form>
                 <div className="upstream-breaker">
                   <span>Circuit</span>
                   <StatusBadge
@@ -2229,7 +2437,7 @@ function GatewayLogsPage({
         subtitle={`${tenant.name} · latest ${logs.length} persisted requests`}
         className="space-y-4"
         action={
-          <button className="button button-secondary" onClick={onRefresh} disabled={loading}>
+          <button className="button button-outline button-small" onClick={onRefresh} disabled={loading}>
             <RefreshCw size={15} className={loading ? "spin" : ""} />
             {loading ? "Refreshing" : "Refresh"}
           </button>
