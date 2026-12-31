@@ -8,6 +8,7 @@ export const logger = pino({
       "req.headers.cookie",
       "req.headers[\"x-api-key\"]",
       "req.headers[\"x-admin-key\"]",
+      "req.headers[\"x-nexus-signature\"]",
       "req.body.password",
       "req.body.token",
       "req.body.accessToken",
@@ -22,6 +23,8 @@ export const logger = pino({
       "API_KEY_PEPPER",
       "DATABASE_URL",
       "REDIS_PASSWORD",
+      "RABBITMQ_PASSWORD",
+      "STICKY_SESSION_SECRET",
       "metricsBearerToken"
     ],
     censor: "[REDACTED]"

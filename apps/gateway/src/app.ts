@@ -28,6 +28,7 @@ import { middlewarePlugin } from "./plugins/middleware.js";
 import { corsPlugin } from "./plugins/cors.js";
 import { tracingPlugin } from "./plugins/tracing.js";
 import { compressionPlugin } from "./plugins/compression.js";
+import { correlationPlugin, resolveCorrelationId } from "./plugins/correlation.js";
 import { injectTraceHeaders } from "@nexus/tracing";
 import { ERROR_CODES, HTTP_STATUS } from "@nexus/constants";
 import type { HealthResponse } from "@nexus/contracts";
@@ -193,6 +194,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     loggerInstance: logger as FastifyBaseLogger,
     bodyLimit: 1_048_576,
     requestTimeout: 30_000,
+    genReqId: (request) => resolveCorrelationId(request.headers),
     trustProxy: env.TRUST_PROXY.length ? env.TRUST_PROXY : false
   });
   const agentOptions = {
@@ -228,6 +230,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       : undefined);
   const allowedOrigins = dependencies.corsOrigins ?? env.CORS_ORIGINS;
   app.register(helmet);
+  correlationPlugin(app);
   compressionPlugin(app, 1024);
   tracingPlugin(app);
   loggingPlugin(app);
@@ -1700,6 +1703,8 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         if (canCache) {
           safe["accept-encoding"] = "identity";
         }
+        safe["x-correlation-id"] = _originalRequest.id;
+        safe["x-request-id"] = _originalRequest.id;
         return injectTraceHeaders(safe);
       },
       timeout: selected.timeoutMs,

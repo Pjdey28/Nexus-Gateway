@@ -6,6 +6,7 @@ export function registerRequestLogging(app: FastifyInstance): void {
       {
         event: "request_started",
         requestId: request.id,
+        correlationId: request.id,
         method: request.method,
         url: request.url,
         clientIp: request.ip,
@@ -21,6 +22,7 @@ export function registerRequestLogging(app: FastifyInstance): void {
       {
         event: "request_completed",
         requestId: request.id,
+        correlationId: request.id,
         method: request.method,
         url: request.url,
         statusCode: reply.statusCode,

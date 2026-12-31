@@ -1124,4 +1124,83 @@ describe("gateway HTTP integration", () => {
     expect(response.statusCode).toBe(400);
     await app.close();
   });
+
+  it("propagates correlation IDs on responses and to upstream services", async () => {
+    const seenHeaders: Array<{ correlationId?: string; requestId?: string }> = [];
+    const upstream = createServer((request, response) => {
+      seenHeaders.push({
+        correlationId: typeof request.headers["x-correlation-id"] === "string"
+          ? request.headers["x-correlation-id"]
+          : undefined,
+        requestId: typeof request.headers["x-request-id"] === "string"
+          ? request.headers["x-request-id"]
+          : undefined
+      });
+      response.setHeader("content-type", "application/json");
+      response.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const address = upstream.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Correlation test upstream did not bind");
+    }
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-corr",
+        tenantId: "tenant-corr",
+        tenant: { id: "tenant-corr", slug: "tenant-corr", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => ({
+        allowed: true,
+        count: 1,
+        remaining: 99,
+        resetSeconds: 60
+      }),
+      ratePolicyLookup: async () => null,
+      routeLookup: async () => ({
+        publicPath: "/corr",
+        methods: ["GET"],
+        upstream: {
+          id: "corr-upstream",
+          baseUrl: `http://127.0.0.1:${address.port}`,
+          timeoutMs: 5000,
+          healthy: true
+        }
+      })
+    });
+    try {
+      const provided = await app.inject({
+        method: "GET",
+        url: "/corr",
+        headers: {
+          "x-api-key": "ngw_live_test",
+          "x-correlation-id": "trace-corr-42"
+        }
+      });
+      expect(provided.statusCode).toBe(200);
+      expect(provided.headers["x-correlation-id"]).toBe("trace-corr-42");
+      expect(provided.headers["x-request-id"]).toBe("trace-corr-42");
+      expect(seenHeaders[0]).toEqual({
+        correlationId: "trace-corr-42",
+        requestId: "trace-corr-42"
+      });
+
+      const generated = await app.inject({
+        method: "GET",
+        url: "/health"
+      });
+      expect(generated.statusCode).toBe(200);
+      expect(generated.headers["x-correlation-id"]).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+      );
+      expect(generated.headers["x-request-id"]).toBe(generated.headers["x-correlation-id"]);
+    } finally {
+      await app.close();
+      await new Promise<void>((resolve, reject) => {
+        upstream.close((error) => error ? reject(error) : resolve());
+      });
+    }
+  }, 15000);
 });
