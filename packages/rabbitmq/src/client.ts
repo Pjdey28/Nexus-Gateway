@@ -32,9 +32,9 @@ const MONITORED_QUEUES = new Set([
 
 const queueMetricSchema = z.object({
   name: z.string(),
-  messages_ready: z.number().int().nonnegative(),
-  messages_unacknowledged: z.number().int().nonnegative(),
-  consumers: z.number().int().nonnegative()
+  messages_ready: z.number().int().nonnegative().default(0),
+  messages_unacknowledged: z.number().int().nonnegative().default(0),
+  consumers: z.number().int().nonnegative().default(0)
 });
 
 export interface RabbitMQConfig {

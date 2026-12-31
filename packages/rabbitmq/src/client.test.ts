@@ -52,6 +52,29 @@ describe("RabbitMQClient unavailable behavior", () => {
     await expect(client.publish(testEvent)).rejects.toThrow(/outbox/i);
     expect(client.metrics().publishFailures).toBe(1);
   });
+
+  it("defaults missing queue statistic counters from RabbitMQ management API to zero", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify([{ name: "nexus.analytics" }]), {
+        status: 200,
+        headers: { "content-type": "application/json" }
+      })
+    );
+    try {
+      const client = createClient();
+      const queues = await client.getQueueMetrics();
+      expect(queues).toEqual([
+        {
+          name: "nexus.analytics",
+          messagesReady: 0,
+          messagesUnacknowledged: 0,
+          consumers: 0
+        }
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });
 
 const integrationEnabled = process.env.RABBITMQ_TEST_INTEGRATION === "true";
