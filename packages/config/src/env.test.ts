@@ -123,4 +123,20 @@ describe("parseEnvironment", () => {
       TRUST_PROXY: "10.0.0.10, 10.0.0.11"
     }).TRUST_PROXY).toEqual(["10.0.0.10", "10.0.0.11"]);
   });
+
+  it("treats empty string optional env vars from Docker Compose as unset", () => {
+    const config = parseEnvironment({
+      JWT_JWKS_URL: "",
+      JWT_ISSUER: "",
+      JWT_AUDIENCE: "",
+      OIDC_DISCOVERY_URL: "",
+      OIDC_AUDIENCE: "",
+      STICKY_SESSION_SECRET: "",
+      OTEL_EXPORTER_OTLP_ENDPOINT: ""
+    });
+    expect(config.JWT_JWKS_URL).toBeUndefined();
+    expect(config.OIDC_DISCOVERY_URL).toBeUndefined();
+    expect(config.STICKY_SESSION_SECRET).toBeUndefined();
+    expect(config.OTEL_EXPORTER_OTLP_ENDPOINT).toBeUndefined();
+  });
 });

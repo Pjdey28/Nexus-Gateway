@@ -3,6 +3,9 @@ import { z } from "zod";
 
 dotenv.config();
 
+const emptyToUndefined = (value: unknown) =>
+  typeof value === "string" && value.trim() === "" ? undefined : value;
+
 const AdminCredentialSchema = z.object({
   id: z.string().trim().min(1).max(100),
   key: z.string().min(16),
@@ -47,9 +50,9 @@ const EnvironmentSchema = z
     RABBITMQ_PREFETCH: z.coerce.number().int().positive().max(1000).default(20),
     RABBITMQ_CONNECT_TIMEOUT_MS: z.coerce.number().int().positive().max(120000).default(3000),
     WORKER_POLL_INTERVAL_MS: z.coerce.number().int().positive().max(60000).default(1000),
-    OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().optional(),
+    OTEL_EXPORTER_OTLP_ENDPOINT: z.preprocess(emptyToUndefined, z.string().url().optional()),
     OTEL_SERVICE_NAME: z.string().trim().min(1).default("nexus-gateway"),
-    ADMIN_API_KEY: z.string().trim().min(16).optional(),
+    ADMIN_API_KEY: z.preprocess(emptyToUndefined, z.string().trim().min(16).optional()),
     ADMIN_CREDENTIALS: z.string().default("[]").transform((raw, context) => {
       let value: unknown;
       try {
@@ -71,14 +74,14 @@ const EnvironmentSchema = z
       }
       return parsed.data;
     }),
-    STICKY_SESSION_SECRET: z.string().trim().min(32).optional(),
-    API_KEY_PEPPER: z.string().trim().min(32).optional(),
-    JWT_JWKS_URL: z.string().url().optional(),
-    JWT_ISSUER: z.string().url().optional(),
-    JWT_AUDIENCE: z.string().trim().min(1).optional(),
+    STICKY_SESSION_SECRET: z.preprocess(emptyToUndefined, z.string().trim().min(32).optional()),
+    API_KEY_PEPPER: z.preprocess(emptyToUndefined, z.string().trim().min(32).optional()),
+    JWT_JWKS_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
+    JWT_ISSUER: z.preprocess(emptyToUndefined, z.string().url().optional()),
+    JWT_AUDIENCE: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
     JWT_TENANT_CLAIM: z.string().trim().min(1).default("tenant_id"),
-    OIDC_DISCOVERY_URL: z.string().url().optional(),
-    OIDC_AUDIENCE: z.string().trim().min(1).optional(),
+    OIDC_DISCOVERY_URL: z.preprocess(emptyToUndefined, z.string().url().optional()),
+    OIDC_AUDIENCE: z.preprocess(emptyToUndefined, z.string().trim().min(1).optional()),
     CORS_ORIGINS: z.string().default("").transform((value) =>
       value.split(",").map((origin) => origin.trim()).filter(Boolean)
     ),
