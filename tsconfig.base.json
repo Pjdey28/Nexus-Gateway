@@ -11,10 +11,9 @@
     "sourceMap": true,
     "declaration": true,
     "composite": true,
-    "baseUrl": ".",
     "paths": {
-      "@nexus/*": [ 
-        "packages/*/src/index.ts"
+      "@nexus/*": [
+        "./packages/*/src/index.ts"
       ]
     }
   }

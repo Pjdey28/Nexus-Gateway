@@ -39,6 +39,9 @@
     },
     {
       "path": "./packages/rabbitmq"
+    },
+    {
+      "path": "./packages/tracing"
     }
   ]
 }
