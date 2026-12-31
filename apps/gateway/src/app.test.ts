@@ -1217,4 +1217,85 @@ describe("gateway HTTP integration", () => {
       });
     }
   }, 15000);
+
+  it("streams SSE responses without gzip buffering and compresses large streamed JSON", async () => {
+    const ssePayload = `data: ${"event-chunk-".repeat(120)}\n\n`;
+    const jsonPayload = JSON.stringify({ data: "streamed-json-".repeat(120) });
+    const upstream = createServer((request, response) => {
+      if (request.url === "/stream/sse") {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.write(ssePayload.slice(0, 60));
+        setTimeout(() => {
+          response.end(ssePayload.slice(60));
+        }, 10);
+        return;
+      }
+      response.writeHead(200, { "content-type": "application/json" });
+      response.write(jsonPayload.slice(0, 60));
+      setTimeout(() => {
+        response.end(jsonPayload.slice(60));
+      }, 10);
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const address = upstream.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Streaming test upstream did not bind");
+    }
+    const app = createApp({
+      apiKeyLookup: async () => ({
+        id: "key-stream",
+        tenantId: "tenant-stream",
+        tenant: { id: "tenant-stream", slug: "tenant-stream", active: true },
+        revokedAt: null,
+        expiresAt: null
+      }),
+      redisConsume: async () => ({
+        allowed: true,
+        count: 1,
+        remaining: 99,
+        resetSeconds: 60
+      }),
+      ratePolicyLookup: async () => null,
+      routeLookup: async (_tenantId, publicPath) => ({
+        publicPath,
+        methods: ["GET"],
+        upstream: {
+          id: "stream-upstream",
+          baseUrl: `http://127.0.0.1:${address.port}`,
+          timeoutMs: 5000,
+          healthy: true
+        }
+      })
+    });
+    try {
+      const sse = await app.inject({
+        method: "GET",
+        url: "/stream/sse",
+        headers: {
+          "x-api-key": "ngw_live_test",
+          "accept-encoding": "gzip"
+        }
+      });
+      expect(sse.statusCode).toBe(200);
+      expect(sse.headers["content-encoding"]).toBeUndefined();
+      expect(sse.body).toBe(ssePayload);
+
+      const streamedJson = await app.inject({
+        method: "GET",
+        url: "/stream/json",
+        headers: {
+          "x-api-key": "ngw_live_test",
+          "accept-encoding": "gzip"
+        }
+      });
+      expect(streamedJson.statusCode).toBe(200);
+      expect(streamedJson.headers["content-encoding"]).toBe("gzip");
+      expect(gunzipSync(streamedJson.rawPayload).toString("utf8")).toBe(jsonPayload);
+    } finally {
+      await app.close();
+      await new Promise<void>((resolve, reject) => {
+        upstream.close((error) => error ? reject(error) : resolve());
+      });
+    }
+  }, 15000);
 });
