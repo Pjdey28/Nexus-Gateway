@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   BarChart3,
   Check,
+  ChevronDown,
   CircleHelp,
   ClipboardList,
   Clock3,
@@ -18,6 +19,9 @@ import {
   LogOut,
   Menu,
   Moon,
+  Pause,
+  Pencil,
+  Play,
   Plus,
   RefreshCw,
   Route as RouteIcon,
@@ -26,10 +30,14 @@ import {
   Shield,
   ShieldCheck,
   Sun,
+  Terminal,
+  Trash2,
   Users,
   X,
 } from "lucide-react";
+import { CurlHelperModal, TrendChart, type AnalyticsBucket } from "./components.js";
 import { gatewayApiUrl } from "./dashboard.js";
+import { ConsumerPortal, type TenantProfile } from "./portal.js";
 import "./styles.css";
 
 type Page =
@@ -43,7 +51,15 @@ type Page =
   | "rabbitmq"
   | "audit";
 type Tone = "good" | "warning" | "bad" | "neutral";
+type AdminRole = "admin" | "operator" | "viewer";
+type RangeKey = "1h" | "24h" | "7d" | "all";
 type Notice = { tone: Tone; title: string; detail?: string };
+
+interface ResponseTransformConfig {
+  removeHeaders: string[];
+  removeFields: string[];
+  renameFields: Record<string, string>;
+}
 
 interface Tenant {
   id: string;
@@ -91,6 +107,10 @@ interface GatewayRoute {
   activeUpstreamId: string | null;
   retryCount: number;
   requireRequestSignature: boolean;
+  cacheTtlSeconds: number;
+  allowedIps: string[];
+  deniedIps: string[];
+  responseTransform: ResponseTransformConfig | null;
   active: boolean;
   createdAt: string;
 }
@@ -142,6 +162,7 @@ interface Analytics {
   statusDistribution: Record<string, number>;
   methodDistribution: Record<string, number>;
   routeDistribution: Record<string, number>;
+  timeseries: AnalyticsBucket[];
 }
 
 interface RequestLog {
@@ -225,15 +246,15 @@ const pageCopy: Record<Page, { title: string; description: string }> = {
   },
   keys: {
     title: "API keys",
-    description: "Issue, verify, and revoke hashed tenant credentials.",
+    description: "Issue, expire, verify, and revoke hashed tenant credentials.",
   },
   routing: {
     title: "Upstreams & routes",
-    description: "Register origin targets, configure traffic policies, and publish public paths.",
+    description: "Register origin targets, configure caching/IP/transforms, and manage live routes.",
   },
   analytics: {
     title: "Traffic analytics",
-    description: "Persisted request distributions, latency percentiles, and outcomes per tenant.",
+    description: "Time-series trends, latency percentiles, and persisted distributions per tenant.",
   },
   logs: {
     title: "Gateway logs",
@@ -254,6 +275,7 @@ const pageCopy: Record<Page, { title: string; description: string }> = {
 };
 
 const gatewayEndpoint = import.meta.env.VITE_API_URL?.trim() || "/api (Vite proxy)";
+const publicGatewayBase = import.meta.env.VITE_API_URL?.trim() || "http://localhost:3000";
 
 function storedTenants(): Tenant[] {
   try {
@@ -264,18 +286,30 @@ function storedTenants(): Tenant[] {
   }
 }
 
+function initialTheme(): "light" | "dark" {
+  try {
+    const saved = window.localStorage.getItem("nexus-theme");
+    if (saved === "dark" || saved === "light") return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
 function apiError<T>(payload: ApiEnvelope<T>, status: number): Error {
   return new Error(payload.error?.message ?? `Request failed (${status})`);
 }
 
-async function request<T>(path: string, adminKey: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers);
-  if (adminKey) headers.set("x-admin-key", adminKey);
   if (options.body && !headers.has("content-type")) {
     headers.set("content-type", "application/json");
   }
-
-  const response = await fetch(gatewayApiUrl("/api", path), { ...options, headers });
+  const response = await fetch(gatewayApiUrl("/api", path), {
+    ...options,
+    headers,
+    credentials: "include",
+  });
   let payload: ApiEnvelope<T>;
   try {
     payload = (await response.json()) as ApiEnvelope<T>;
@@ -311,11 +345,49 @@ function initials(name: string): string {
     .toUpperCase();
 }
 
+function rangeStartIso(range: RangeKey): string | undefined {
+  const now = Date.now();
+  if (range === "1h") return new Date(now - 3_600_000).toISOString();
+  if (range === "24h") return new Date(now - 24 * 3_600_000).toISOString();
+  if (range === "7d") return new Date(now - 7 * 24 * 3_600_000).toISOString();
+  return undefined;
+}
+
+function parseCsvList(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function parseRenameMap(raw: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const line of raw.split(/[\n,]+/)) {
+    const [src, dst] = line.split(":").map((part) => part.trim());
+    if (src && dst) {
+      map[src] = dst;
+    }
+  }
+  return map;
+}
+
+function formatRenameMap(map?: Record<string, string> | null): string {
+  if (!map) return "";
+  return Object.entries(map)
+    .map(([src, dst]) => `${src}:${dst}`)
+    .join("\n");
+}
+
 function BrandMark() {
   return (
     <div className="brand-mark" aria-hidden="true">
       <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-        <path d="M2.5 8H7.5L11.5 4M7.5 8L11.5 12" stroke="#F6F6F3" strokeWidth="1.5" strokeLinecap="square" />
+        <path
+          d="M2.5 8H7.5L11.5 4M7.5 8L11.5 12"
+          stroke="#F6F6F3"
+          strokeWidth="1.5"
+          strokeLinecap="square"
+        />
         <rect x="1.5" y="6.5" width="3" height="3" fill="#F6F6F3" />
         <rect x="11" y="2.5" width="3" height="3" fill="#D9480F" />
         <rect x="11" y="10.5" width="3" height="3" fill="#F6F6F3" />
@@ -324,28 +396,24 @@ function BrandMark() {
   );
 }
 
-function initialTheme(): "light" | "dark" {
-  try {
-    const saved = window.localStorage.getItem("nexus-theme");
-    if (saved === "dark" || saved === "light") return saved;
-  } catch {
-    // ignore storage errors
-  }
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
 function App() {
   const [page, setPage] = useState<Page>("overview");
   const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
-  const [adminKey, setAdminKey] = useState("");
+  const [authMode, setAuthMode] = useState<"admin" | "consumer">("admin");
+  const [checkingSession, setCheckingSession] = useState(true);
+  const [adminRole, setAdminRole] = useState<AdminRole>("viewer");
+  const [adminActor, setAdminActor] = useState("");
   const [keyInput, setKeyInput] = useState("");
   const [connected, setConnected] = useState(false);
   const [connecting, setConnecting] = useState(false);
+  const [consumerKey, setConsumerKey] = useState("");
+  const [consumerProfile, setConsumerProfile] = useState<TenantProfile | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [tenantList, setTenantList] = useState<Tenant[]>(storedTenants);
   const [activeTenantId, setActiveTenantId] = useState(
     () => window.localStorage.getItem("nexus-dashboard-active-tenant") ?? "",
   );
+  const [analyticsRange, setAnalyticsRange] = useState<RangeKey>("24h");
   const [metrics, setMetrics] = useState<Metrics | null>(null);
   const [readiness, setReadiness] = useState<Readiness | null>(null);
   const [rabbitMQ, setRabbitMQ] = useState<RabbitMQStatus | null>(null);
@@ -367,25 +435,94 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
 
+  const canConfigure = adminRole === "admin" || adminRole === "operator";
+  const canAdmin = adminRole === "admin";
+
   const selectedTenant = useMemo(
     () => tenantList.find((item) => item.id === activeTenantId),
     [activeTenantId, tenantList],
   );
   const copy = pageCopy[page];
 
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      window.localStorage.setItem("nexus-theme", theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  const updateTenantList = useCallback((next: Tenant[]) => {
+    setTenantList(next);
+    window.localStorage.setItem("nexus-dashboard-tenants", JSON.stringify(next));
+  }, []);
+
+  const hydrateAdminWorkspace = useCallback(async () => {
+    const [nextReadiness, nextMetrics, nextTenants] = await Promise.all([
+      request<Readiness>("/ready").catch(() => null),
+      request<Metrics>("/metrics"),
+      request<Tenant[]>("/admin/tenants"),
+    ]);
+    setReadiness(nextReadiness);
+    setMetrics(nextMetrics);
+    updateTenantList(nextTenants);
+  }, [updateTenantList]);
+
+  useEffect(() => {
+    let active = true;
+    const restoreSession = async () => {
+      try {
+        const session = await request<{
+          authenticated: boolean;
+          role?: AdminRole;
+          actor?: string;
+        }>("/admin/session");
+        if (active && session.authenticated) {
+          setAdminRole(session.role ?? "viewer");
+          setAdminActor(session.actor ?? "administrator");
+          setConnected(true);
+          await hydrateAdminWorkspace();
+        }
+      } catch {
+        // Stay signed out
+      } finally {
+        if (active) setCheckingSession(false);
+      }
+    };
+    void restoreSession();
+    return () => {
+      active = false;
+    };
+  }, [hydrateAdminWorkspace]);
+
+  const loadAnalytics = useCallback(
+    async (id: string, range: RangeKey) => {
+      if (!id) return;
+      const from = rangeStartIso(range);
+      const path = `/admin/tenants/${encodeURIComponent(id)}/analytics${
+        from ? `?${new URLSearchParams({ from })}` : ""
+      }`;
+      setAnalytics(await request<Analytics>(path));
+    },
+    [],
+  );
+
   const loadTenant = useCallback(
-    async (id: string, key = adminKey) => {
-      if (!id || !key) return;
+    async (id: string, range: RangeKey = analyticsRange) => {
+      if (!id) return;
       const tenantPath = `/admin/tenants/${encodeURIComponent(id)}`;
+      const from = rangeStartIso(range);
+      const analyticsUrl = `${tenantPath}/analytics${from ? `?${new URLSearchParams({ from })}` : ""}`;
       const [tenantInfo, keyList, upstreamList, routeList, analyticsData, requestLogs, policy] =
         await Promise.all([
-          request<Tenant>(tenantPath, key),
-          request<ApiKeyRecord[]>(`${tenantPath}/api-keys`, key),
-          request<Upstream[]>(`${tenantPath}/upstreams`, key),
-          request<GatewayRoute[]>(`${tenantPath}/routes`, key),
-          request<Analytics>(`${tenantPath}/analytics`, key),
-          request<RequestLog[]>(`${tenantPath}/request-logs`, key),
-          request<RateLimitPolicy>(`${tenantPath}/rate-limit`, key),
+          request<Tenant>(tenantPath),
+          request<ApiKeyRecord[]>(`${tenantPath}/api-keys`),
+          request<Upstream[]>(`${tenantPath}/upstreams`),
+          request<GatewayRoute[]>(`${tenantPath}/routes`),
+          request<Analytics>(analyticsUrl),
+          request<RequestLog[]>(`${tenantPath}/request-logs`),
+          request<RateLimitPolicy>(`${tenantPath}/rate-limit`),
         ]);
       setKeys(keyList);
       setUpstreams(upstreamList);
@@ -399,15 +536,14 @@ function App() {
         return next;
       });
     },
-    [adminKey],
+    [analyticsRange],
   );
 
   const loadRabbitMQ = useCallback(async () => {
-    if (!adminKey) return;
     setRabbitLoading(true);
     setRabbitError("");
     try {
-      setRabbitMQ(await request<RabbitMQStatus>("/admin/rabbitmq", adminKey));
+      setRabbitMQ(await request<RabbitMQStatus>("/admin/rabbitmq"));
     } catch (error) {
       setRabbitError(
         error instanceof Error ? error.message : "RabbitMQ metrics could not be loaded.",
@@ -415,17 +551,16 @@ function App() {
     } finally {
       setRabbitLoading(false);
     }
-  }, [adminKey]);
+  }, []);
 
   const loadRequestLogs = useCallback(async () => {
-    if (!activeTenantId || !adminKey) return;
+    if (!activeTenantId) return;
     setLogsLoading(true);
     setLogsError("");
     try {
       setLogs(
         await request<RequestLog[]>(
           `/admin/tenants/${encodeURIComponent(activeTenantId)}/request-logs`,
-          adminKey,
         ),
       );
     } catch (error) {
@@ -433,16 +568,7 @@ function App() {
     } finally {
       setLogsLoading(false);
     }
-  }, [activeTenantId, adminKey]);
-
-  useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-    try {
-      window.localStorage.setItem("nexus-theme", theme);
-    } catch {
-      // ignore storage errors
-    }
-  }, [theme]);
+  }, [activeTenantId]);
 
   useEffect(() => {
     if (!connected || page !== "rabbitmq") return;
@@ -463,8 +589,8 @@ function App() {
     const refreshLiveMetrics = async () => {
       try {
         const [nextMetrics, nextReadiness] = await Promise.all([
-          request<Metrics>("/metrics", adminKey),
-          request<Readiness>("/ready", adminKey),
+          request<Metrics>("/metrics"),
+          request<Readiness>("/ready"),
         ]);
         setMetrics(nextMetrics);
         setReadiness(nextReadiness);
@@ -478,56 +604,40 @@ function App() {
     };
     const timer = window.setInterval(() => void refreshLiveMetrics(), 10_000);
     return () => window.clearInterval(timer);
-  }, [adminKey, connected, page]);
+  }, [connected, page]);
 
-  const refresh = useCallback(
-    async (key = adminKey, tenantId = activeTenantId) => {
-      if (!key) return;
-      setBusy(true);
-      try {
-        const [nextReadiness, nextMetrics, nextTenants] = await Promise.all([
-          request<Readiness>("/ready", key).catch(() => null),
-          request<Metrics>("/metrics", key),
-          request<Tenant[]>("/admin/tenants", key),
-        ]);
-        setReadiness(nextReadiness);
-        setMetrics(nextMetrics);
-        setTenantList(nextTenants);
-        window.localStorage.setItem("nexus-dashboard-tenants", JSON.stringify(nextTenants));
-        if (tenantId) await loadTenant(tenantId, key);
-        setNotice({ tone: "good", title: "Refreshed", detail: "Latest gateway state loaded." });
-      } catch (error) {
-        setNotice({
-          tone: "bad",
-          title: "Refresh failed",
-          detail: error instanceof Error ? error.message : "The gateway request failed.",
-        });
-      } finally {
-        setBusy(false);
-      }
-    },
-    [activeTenantId, adminKey, loadTenant],
-  );
+  const refresh = useCallback(async () => {
+    setBusy(true);
+    try {
+      await hydrateAdminWorkspace();
+      if (activeTenantId) await loadTenant(activeTenantId, analyticsRange);
+      setNotice({ tone: "good", title: "Refreshed", detail: "Latest gateway state loaded." });
+    } catch (error) {
+      setNotice({
+        tone: "bad",
+        title: "Refresh failed",
+        detail: error instanceof Error ? error.message : "The gateway request failed.",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }, [activeTenantId, analyticsRange, hydrateAdminWorkspace, loadTenant]);
 
-  const loadAuditLogs = useCallback(
-    async (cursor?: string) => {
-      if (!adminKey) return;
-      setAuditLoading(true);
-      setAuditError("");
-      const query = new URLSearchParams({ limit: "50" });
-      if (cursor) query.set("cursor", cursor);
-      try {
-        const result = await request<AuditLogPage>(`/admin/audit-logs?${query}`, adminKey);
-        setAuditLogs((current) => (cursor ? [...current, ...result.items] : result.items));
-        setAuditNextCursor(result.nextCursor);
-      } catch (error) {
-        setAuditError(error instanceof Error ? error.message : "The audit log request failed.");
-      } finally {
-        setAuditLoading(false);
-      }
-    },
-    [adminKey],
-  );
+  const loadAuditLogs = useCallback(async (cursor?: string) => {
+    setAuditLoading(true);
+    setAuditError("");
+    const query = new URLSearchParams({ limit: "50" });
+    if (cursor) query.set("cursor", cursor);
+    try {
+      const result = await request<AuditLogPage>(`/admin/audit-logs?${query}`);
+      setAuditLogs((current) => (cursor ? [...current, ...result.items] : result.items));
+      setAuditNextCursor(result.nextCursor);
+    } catch (error) {
+      setAuditError(error instanceof Error ? error.message : "The audit log request failed.");
+    } finally {
+      setAuditLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     if (connected && page === "audit") {
@@ -537,7 +647,7 @@ function App() {
 
   useEffect(() => {
     if (connected && activeTenantId) {
-      void loadTenant(activeTenantId).catch((error: unknown) => {
+      void loadTenant(activeTenantId, analyticsRange).catch((error: unknown) => {
         setNotice({
           tone: "bad",
           title: "Tenant load failed",
@@ -545,9 +655,9 @@ function App() {
         });
       });
     }
-  }, [activeTenantId, connected, loadTenant]);
+  }, [activeTenantId, analyticsRange, connected, loadTenant]);
 
-  async function connect(event: FormEvent<HTMLFormElement>) {
+  async function connectAdmin(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const candidate = keyInput.trim();
     if (!candidate) {
@@ -556,28 +666,83 @@ function App() {
     }
     setConnecting(true);
     try {
-      await request<{ authenticated: boolean }>("/admin/status", candidate);
-      const [nextReadiness, nextMetrics, nextTenants] = await Promise.all([
-        request<Readiness>("/ready", candidate).catch(() => null),
-        request<Metrics>("/metrics", candidate),
-        request<Tenant[]>("/admin/tenants", candidate),
-      ]);
-      setAdminKey(candidate);
+      const session = await request<{ authenticated: boolean; role: AdminRole; actor: string }>(
+        "/admin/login",
+        { method: "POST", body: JSON.stringify({ key: candidate }) },
+      );
+      setAdminRole(session.role);
+      setAdminActor(session.actor);
       setConnected(true);
-      setReadiness(nextReadiness);
-      setMetrics(nextMetrics);
-      updateTenantList(nextTenants);
+      await hydrateAdminWorkspace();
       setKeyInput("");
-      setNotice({ tone: "good", title: "Connected", detail: "Admin session active in memory." });
+      setNotice({
+        tone: "good",
+        title: `Signed in as ${session.role}`,
+        detail: "Session stored in HttpOnly cookie (survives reload).",
+      });
     } catch (error) {
       setNotice({
         tone: "bad",
-        title: "Connection failed",
+        title: "Sign in failed",
         detail: error instanceof Error ? error.message : "Check the key and gateway status.",
       });
     } finally {
       setConnecting(false);
     }
+  }
+
+  async function connectConsumer(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const candidate = keyInput.trim();
+    if (!candidate) {
+      setNotice({ tone: "warning", title: "Enter a tenant API key" });
+      return;
+    }
+    setConnecting(true);
+    try {
+      const response = await fetch(gatewayApiUrl("/api", "/tenant/me"), {
+        headers: { "x-api-key": candidate },
+      });
+      const payload = (await response.json()) as ApiEnvelope<TenantProfile>;
+      if (!response.ok || !payload.success) throw apiError(payload, response.status);
+      setConsumerKey(candidate);
+      setConsumerProfile(payload.data);
+      setKeyInput("");
+      setNotice({ tone: "good", title: "Tenant portal opened", detail: payload.data.tenantSlug });
+    } catch (error) {
+      setNotice({
+        tone: "bad",
+        title: "Invalid API key",
+        detail: error instanceof Error ? error.message : "Check the key and try again.",
+      });
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  async function disconnect() {
+    if (connected) {
+      await request("/admin/logout", { method: "POST", body: "{}" }).catch(() => undefined);
+    }
+    setConnected(false);
+    setAdminRole("viewer");
+    setAdminActor("");
+    setConsumerKey("");
+    setConsumerProfile(null);
+    setReadiness(null);
+    setRabbitMQ(null);
+    setRabbitError("");
+    setMetrics(null);
+    setKeys([]);
+    setUpstreams([]);
+    setRoutes([]);
+    setAnalytics(null);
+    setLogs([]);
+    setRateLimit(null);
+    setAuditLogs([]);
+    setAuditNextCursor(null);
+    setAuditError("");
+    setNotice({ tone: "neutral", title: "Signed out" });
   }
 
   function chooseTenant(id: string) {
@@ -586,15 +751,10 @@ function App() {
     else window.localStorage.removeItem("nexus-dashboard-active-tenant");
   }
 
-  function updateTenantList(next: Tenant[]) {
-    setTenantList(next);
-    window.localStorage.setItem("nexus-dashboard-tenants", JSON.stringify(next));
-  }
-
   async function createTenant(name: string, slug: string) {
     setBusy(true);
     try {
-      const created = await request<Tenant>("/admin/tenants", adminKey, {
+      const created = await request<Tenant>("/admin/tenants", {
         method: "POST",
         body: JSON.stringify({ name, slug }),
       });
@@ -612,14 +772,16 @@ function App() {
     }
   }
 
-  async function createApiKey(name: string) {
+  async function createApiKey(name: string, expiresAt?: string) {
     if (!activeTenantId) return;
     setBusy(true);
     try {
       const created = await request<NewApiKey>(
         `/admin/tenants/${encodeURIComponent(activeTenantId)}/api-keys`,
-        adminKey,
-        { method: "POST", body: JSON.stringify({ name }) },
+        {
+          method: "POST",
+          body: JSON.stringify({ name, ...(expiresAt ? { expiresAt } : {}) }),
+        },
       );
       setNewKey(created);
       await loadTenant(activeTenantId);
@@ -641,7 +803,6 @@ function App() {
     try {
       await request(
         `/admin/tenants/${encodeURIComponent(activeTenantId)}/api-keys/${encodeURIComponent(id)}/revoke`,
-        adminKey,
         { method: "POST", body: "{}" },
       );
       await loadTenant(activeTenantId);
@@ -667,7 +828,7 @@ function App() {
     if (!activeTenantId) return;
     setBusy(true);
     try {
-      await request(`/admin/tenants/${encodeURIComponent(activeTenantId)}/upstreams`, adminKey, {
+      await request(`/admin/tenants/${encodeURIComponent(activeTenantId)}/upstreams`, {
         method: "POST",
         body: JSON.stringify(input),
       });
@@ -684,21 +845,131 @@ function App() {
     }
   }
 
-  async function updateUpstreamWeight(upstreamId: string, weight: number) {
+  async function updateUpstream(
+    upstreamId: string,
+    patch: Partial<Pick<Upstream, "name" | "baseUrl" | "healthCheckPath" | "weight" | "timeoutMs">>,
+  ) {
     if (!activeTenantId) return;
     setBusy(true);
     try {
       await request(
         `/admin/tenants/${encodeURIComponent(activeTenantId)}/upstreams/${encodeURIComponent(upstreamId)}`,
-        adminKey,
-        { method: "PATCH", body: JSON.stringify({ weight }) },
+        { method: "PATCH", body: JSON.stringify(patch) },
       );
       await loadTenant(activeTenantId);
-      setNotice({ tone: "good", title: "Weight updated", detail: `Relative weight: ${weight}` });
+      setNotice({ tone: "good", title: "Upstream updated" });
     } catch (error) {
       setNotice({
         tone: "bad",
-        title: "Weight not updated",
+        title: "Upstream not updated",
+        detail: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteUpstream(upstreamId: string) {
+    if (!activeTenantId) return;
+    setBusy(true);
+    try {
+      await request(
+        `/admin/tenants/${encodeURIComponent(activeTenantId)}/upstreams/${encodeURIComponent(upstreamId)}`,
+        { method: "DELETE" },
+      );
+      await loadTenant(activeTenantId);
+      setNotice({ tone: "good", title: "Upstream deleted" });
+    } catch (error) {
+      setNotice({
+        tone: "bad",
+        title: "Upstream not deleted",
+        detail: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function createRoute(input: Record<string, unknown>) {
+    if (!activeTenantId) return;
+    setBusy(true);
+    try {
+      await request(`/admin/tenants/${encodeURIComponent(activeTenantId)}/routes`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+      await loadTenant(activeTenantId);
+      setNotice({ tone: "good", title: "Route published" });
+    } catch (error) {
+      setNotice({
+        tone: "bad",
+        title: "Route not published",
+        detail: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function updateRoute(routeId: string, patch: Record<string, unknown>) {
+    if (!activeTenantId) return;
+    setBusy(true);
+    try {
+      await request(
+        `/admin/tenants/${encodeURIComponent(activeTenantId)}/routes/${encodeURIComponent(routeId)}`,
+        { method: "PATCH", body: JSON.stringify(patch) },
+      );
+      await loadTenant(activeTenantId);
+      setNotice({ tone: "good", title: "Route updated" });
+    } catch (error) {
+      setNotice({
+        tone: "bad",
+        title: "Route not updated",
+        detail: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function deleteRoute(routeId: string) {
+    if (!activeTenantId) return;
+    setBusy(true);
+    try {
+      await request(
+        `/admin/tenants/${encodeURIComponent(activeTenantId)}/routes/${encodeURIComponent(routeId)}`,
+        { method: "DELETE" },
+      );
+      await loadTenant(activeTenantId);
+      setNotice({ tone: "good", title: "Route deleted" });
+    } catch (error) {
+      setNotice({
+        tone: "bad",
+        title: "Route not deleted",
+        detail: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function purgeRouteCache(routeId: string) {
+    if (!activeTenantId) return;
+    setBusy(true);
+    try {
+      const result = await request<{ purged: number }>(
+        `/admin/tenants/${encodeURIComponent(activeTenantId)}/routes/${encodeURIComponent(routeId)}/cache/purge`,
+        { method: "POST", body: "{}" },
+      );
+      setNotice({
+        tone: "good",
+        title: "Cache purged",
+        detail: `${result.purged} cached entr${result.purged === 1 ? "y" : "ies"} removed.`,
+      });
+    } catch (error) {
+      setNotice({
+        tone: "bad",
+        title: "Cache purge failed",
         detail: error instanceof Error ? error.message : undefined,
       });
     } finally {
@@ -712,7 +983,6 @@ function App() {
     try {
       await request(
         `/admin/tenants/${encodeURIComponent(activeTenantId)}/routes/${encodeURIComponent(routeId)}/blue-green`,
-        adminKey,
         { method: "PUT", body: JSON.stringify({ activeUpstreamId }) },
       );
       await loadTenant(activeTenantId);
@@ -728,40 +998,11 @@ function App() {
     }
   }
 
-  async function createRoute(input: {
-    name: string;
-    publicPath: string;
-    methods: string[];
-    upstreamIds: string[];
-    balancingStrategy: string;
-    retryCount: number;
-    requireRequestSignature: boolean;
-  }) {
-    if (!activeTenantId) return;
-    setBusy(true);
-    try {
-      await request(`/admin/tenants/${encodeURIComponent(activeTenantId)}/routes`, adminKey, {
-        method: "POST",
-        body: JSON.stringify(input),
-      });
-      await loadTenant(activeTenantId);
-      setNotice({ tone: "good", title: "Route published", detail: input.publicPath });
-    } catch (error) {
-      setNotice({
-        tone: "bad",
-        title: "Route not published",
-        detail: error instanceof Error ? error.message : undefined,
-      });
-    } finally {
-      setBusy(false);
-    }
-  }
-
   async function saveRateLimit(input: { requests: number; windowSec: number }) {
     if (!activeTenantId) return;
     setBusy(true);
     try {
-      await request(`/admin/tenants/${encodeURIComponent(activeTenantId)}/rate-limit`, adminKey, {
+      await request(`/admin/tenants/${encodeURIComponent(activeTenantId)}/rate-limit`, {
         method: "PUT",
         body: JSON.stringify(input),
       });
@@ -790,11 +1031,7 @@ function App() {
       });
       const result = (await response.json()) as ApiEnvelope<{ tenantSlug: string }>;
       if (!response.ok || !result.success) throw apiError(result, response.status);
-      setNotice({
-        tone: "good",
-        title: "Key valid",
-        detail: `Tenant: ${result.data.tenantSlug}`,
-      });
+      setNotice({ tone: "good", title: "Key valid", detail: `Tenant: ${result.data.tenantSlug}` });
     } catch (error) {
       setNotice({
         tone: "bad",
@@ -804,25 +1041,6 @@ function App() {
     } finally {
       setBusy(false);
     }
-  }
-
-  function disconnect() {
-    setAdminKey("");
-    setConnected(false);
-    setReadiness(null);
-    setRabbitMQ(null);
-    setRabbitError("");
-    setMetrics(null);
-    setKeys([]);
-    setUpstreams([]);
-    setRoutes([]);
-    setAnalytics(null);
-    setLogs([]);
-    setRateLimit(null);
-    setAuditLogs([]);
-    setAuditNextCursor(null);
-    setAuditError("");
-    setNotice({ tone: "neutral", title: "Disconnected", detail: "Admin key cleared." });
   }
 
   const tenantName =
@@ -836,7 +1054,7 @@ function App() {
           <BrandMark />
           <div className="brand-copy">
             <strong>Nexus Gateway</strong>
-            <span>control plane</span>
+            <span>{consumerProfile ? "tenant portal" : "control plane"}</span>
           </div>
           <button
             className="icon-button mobile-close"
@@ -855,6 +1073,7 @@ function App() {
                 <button
                   className={`nav-link ${page === id ? "nav-link-active" : ""}`}
                   key={id}
+                  disabled={Boolean(consumerProfile)}
                   onClick={() => {
                     setPage(id);
                     setMobileNavOpen(false);
@@ -862,7 +1081,7 @@ function App() {
                 >
                   <Icon size={15} strokeWidth={1.75} />
                   <span>{label}</span>
-                  {id === "keys" && activeTenantId && activeKeyCount > 0 && (
+                  {id === "keys" && activeTenantId && activeKeyCount > 0 && !consumerProfile && (
                     <span className="nav-count">{activeKeyCount}</span>
                   )}
                 </button>
@@ -872,10 +1091,16 @@ function App() {
         </nav>
 
         <div className="sidebar-bottom">
-          <div className={`connection-card ${connected ? "connection-card-live" : ""}`}>
+          <div className={`connection-card ${connected || consumerProfile ? "connection-card-live" : ""}`}>
             <span className="connection-led" />
             <div>
-              <strong>{connected ? "Connected" : "Disconnected"}</strong>
+              <strong>
+                {consumerProfile
+                  ? consumerProfile.tenantSlug
+                  : connected
+                    ? adminActor || "Connected"
+                    : "Signed out"}
+              </strong>
               <span>{gatewayEndpoint}</span>
             </div>
           </div>
@@ -907,29 +1132,33 @@ function App() {
             <div className="breadcrumbs">
               <span>nexus</span>
               <span className="breadcrumb-separator">/</span>
-              <strong>{copy.title}</strong>
+              <strong>{consumerProfile ? "Tenant portal" : copy.title}</strong>
             </div>
           </div>
           <div className="topbar-actions">
-            <label className="tenant-switcher">
-              <Users size={14} />
-              <select
-                aria-label="Selected tenant"
-                value={activeTenantId}
-                onChange={(event) => chooseTenant(event.target.value)}
-                disabled={!connected}
-              >
-                <option value="">No tenant</option>
-                {tenantList.map((item) => (
-                  <option value={item.id} key={item.id}>
-                    {item.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <span className={`system-pill ${connected ? "system-pill-live" : ""}`}>
+            {connected && (
+              <>
+                <span className={`role-chip role-chip-${adminRole}`}>{adminRole}</span>
+                <label className="tenant-switcher">
+                  <Users size={14} />
+                  <select
+                    aria-label="Selected tenant"
+                    value={activeTenantId}
+                    onChange={(event) => chooseTenant(event.target.value)}
+                  >
+                    <option value="">No tenant</option>
+                    {tenantList.map((item) => (
+                      <option value={item.id} key={item.id}>
+                        {item.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            )}
+            <span className={`system-pill ${connected || consumerProfile ? "system-pill-live" : ""}`}>
               <span className="system-dot" />
-              {connected ? "online" : "offline"}
+              {connected || consumerProfile ? "online" : "offline"}
             </span>
             <button
               className="icon-button"
@@ -939,7 +1168,7 @@ function App() {
             >
               {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
             </button>
-            {connected ? (
+            {connected && (
               <>
                 <button
                   className="icon-button"
@@ -952,20 +1181,13 @@ function App() {
                 </button>
                 <button
                   className="icon-button"
-                  onClick={disconnect}
-                  aria-label="Disconnect administrator key"
-                  title="Disconnect"
+                  onClick={() => void disconnect()}
+                  aria-label="Sign out"
+                  title="Sign out"
                 >
                   <LogOut size={15} />
                 </button>
               </>
-            ) : (
-              <button
-                className="button button-dark button-small"
-                onClick={() => document.getElementById("admin-key")?.focus()}
-              >
-                Connect
-              </button>
             )}
           </div>
         </header>
@@ -996,132 +1218,171 @@ function App() {
             </div>
           )}
 
-          <div className="page-heading">
-            <div>
-              <h1>{copy.title}</h1>
-              <p>{copy.description}</p>
+          {checkingSession ? (
+            <div className="audit-loading" role="status">
+              <LoaderCircle size={16} className="spin" /> Checking session…
             </div>
-            {connected && (
-              <div className="tenant-context">
-                <span className="tenant-context-label">Scope</span>
-                <strong>{tenantName}</strong>
-              </div>
-            )}
-          </div>
-
-          {!connected ? (
-            <ConnectionPanel
-              keyInput={keyInput}
-              setKeyInput={setKeyInput}
-              onConnect={connect}
-              connecting={connecting}
+          ) : consumerProfile ? (
+            <ConsumerPortal
+              apiKey={consumerKey}
+              profile={consumerProfile}
+              onApiKeyRotated={(secret, nextProfile) => {
+                setConsumerKey(secret);
+                setConsumerProfile(nextProfile);
+              }}
+              onDisconnect={() => void disconnect()}
             />
           ) : (
             <>
-              {page === "overview" && (
-                <OverviewPage
-                  metrics={metrics}
-                  readiness={readiness}
-                  tenant={selectedTenant}
-                  analytics={analytics}
-                  logs={logs}
-                  upstreams={upstreams}
-                  routes={routes}
-                  onNavigate={setPage}
-                  onConnectTenant={() => setPage("tenants")}
-                />
+              <div className="page-heading">
+                <div>
+                  <h1>{copy.title}</h1>
+                  <p>{copy.description}</p>
+                </div>
+                {connected && (
+                  <div className="tenant-context">
+                    <span className="tenant-context-label">Scope</span>
+                    <strong>{tenantName}</strong>
+                  </div>
+                )}
+              </div>
+
+              {connected && adminRole === "viewer" && (
+                <div className="readonly-banner" role="status">
+                  <Shield size={14} /> Read-only <strong>viewer</strong> session — mutations are disabled.
+                </div>
               )}
-              {page === "tenants" && (
-                <TenantsPage
-                  tenants={tenantList}
-                  activeTenantId={activeTenantId}
-                  busy={busy}
-                  onCreate={createTenant}
-                  onSelect={chooseTenant}
+
+              {!connected ? (
+                <ConnectionPanel
+                  authMode={authMode}
+                  setAuthMode={setAuthMode}
+                  keyInput={keyInput}
+                  setKeyInput={setKeyInput}
+                  onConnect={authMode === "admin" ? connectAdmin : connectConsumer}
+                  connecting={connecting}
                 />
-              )}
-              {page === "keys" && (
-                <KeysPage
-                  tenant={selectedTenant}
-                  keys={keys}
-                  busy={busy}
-                  newKey={newKey}
-                  onCreate={createApiKey}
-                  onRevoke={revokeApiKey}
-                  onTest={testTenantKey}
-                  onDismissSecret={() => setNewKey(null)}
-                  onGoTenants={() => setPage("tenants")}
-                />
-              )}
-              {page === "routing" && (
-                <RoutingPage
-                  tenant={selectedTenant}
-                  upstreams={upstreams}
-                  routes={routes}
-                  busy={busy}
-                  onCreateUpstream={createUpstream}
-                  onCreateRoute={createRoute}
-                  onUpdateUpstreamWeight={updateUpstreamWeight}
-                  onSwitchBlueGreen={switchBlueGreen}
-                  onGoTenants={() => setPage("tenants")}
-                />
-              )}
-              {page === "analytics" && (
-                <AnalyticsPage
-                  tenant={selectedTenant}
-                  analytics={analytics}
-                  logs={logs}
-                  metrics={metrics}
-                  onGoTenants={() => setPage("tenants")}
-                />
-              )}
-              {page === "logs" && (
-                <GatewayLogsPage
-                  tenant={selectedTenant}
-                  logs={logs}
-                  loading={logsLoading}
-                  error={logsError}
-                  onRefresh={() => void loadRequestLogs()}
-                  onGoTenants={() => setPage("tenants")}
-                />
-              )}
-              {page === "guardrails" && (
-                <GuardrailsPage
-                  tenant={selectedTenant}
-                  policy={rateLimit}
-                  upstreams={upstreams}
-                  metrics={metrics}
-                  busy={busy}
-                  onSave={saveRateLimit}
-                  onGoTenants={() => setPage("tenants")}
-                />
-              )}
-              {page === "rabbitmq" && (
-                <RabbitMQPage
-                  status={rabbitMQ}
-                  loading={rabbitLoading}
-                  error={rabbitError}
-                  onRefresh={() => void loadRabbitMQ()}
-                />
-              )}
-              {page === "audit" && (
-                <AuditPage
-                  logs={auditLogs}
-                  nextCursor={auditNextCursor}
-                  loading={auditLoading}
-                  error={auditError}
-                  onRefresh={() => void loadAuditLogs()}
-                  onLoadMore={() => {
-                    if (auditNextCursor) void loadAuditLogs(auditNextCursor);
-                  }}
-                />
+              ) : (
+                <>
+                  {page === "overview" && (
+                    <OverviewPage
+                      metrics={metrics}
+                      readiness={readiness}
+                      tenant={selectedTenant}
+                      analytics={analytics}
+                      logs={logs}
+                      upstreams={upstreams}
+                      routes={routes}
+                      onNavigate={setPage}
+                      onConnectTenant={() => setPage("tenants")}
+                    />
+                  )}
+                  {page === "tenants" && (
+                    <TenantsPage
+                      tenants={tenantList}
+                      activeTenantId={activeTenantId}
+                      canAdmin={canAdmin}
+                      busy={busy}
+                      onCreate={createTenant}
+                      onSelect={chooseTenant}
+                    />
+                  )}
+                  {page === "keys" && (
+                    <KeysPage
+                      tenant={selectedTenant}
+                      keys={keys}
+                      canAdmin={canAdmin}
+                      busy={busy}
+                      newKey={newKey}
+                      onCreate={createApiKey}
+                      onRevoke={revokeApiKey}
+                      onTest={testTenantKey}
+                      onDismissSecret={() => setNewKey(null)}
+                      onGoTenants={() => setPage("tenants")}
+                    />
+                  )}
+                  {page === "routing" && (
+                    <RoutingPage
+                      tenant={selectedTenant}
+                      upstreams={upstreams}
+                      routes={routes}
+                      canConfigure={canConfigure}
+                      busy={busy}
+                      onCreateUpstream={createUpstream}
+                      onUpdateUpstream={updateUpstream}
+                      onDeleteUpstream={deleteUpstream}
+                      onCreateRoute={createRoute}
+                      onUpdateRoute={updateRoute}
+                      onDeleteRoute={deleteRoute}
+                      onPurgeCache={purgeRouteCache}
+                      onSwitchBlueGreen={switchBlueGreen}
+                      onGoTenants={() => setPage("tenants")}
+                    />
+                  )}
+                  {page === "analytics" && (
+                    <AnalyticsPage
+                      tenant={selectedTenant}
+                      analytics={analytics}
+                      range={analyticsRange}
+                      onChangeRange={(nextRange) => {
+                        setAnalyticsRange(nextRange);
+                        if (activeTenantId) void loadAnalytics(activeTenantId, nextRange);
+                      }}
+                      logs={logs}
+                      metrics={metrics}
+                      onGoTenants={() => setPage("tenants")}
+                    />
+                  )}
+                  {page === "logs" && (
+                    <GatewayLogsPage
+                      tenant={selectedTenant}
+                      logs={logs}
+                      loading={logsLoading}
+                      error={logsError}
+                      onRefresh={() => void loadRequestLogs()}
+                      onGoTenants={() => setPage("tenants")}
+                    />
+                  )}
+                  {page === "guardrails" && (
+                    <GuardrailsPage
+                      tenant={selectedTenant}
+                      policy={rateLimit}
+                      upstreams={upstreams}
+                      metrics={metrics}
+                      canConfigure={canConfigure}
+                      busy={busy}
+                      onSave={saveRateLimit}
+                      onGoTenants={() => setPage("tenants")}
+                    />
+                  )}
+                  {page === "rabbitmq" && (
+                    <RabbitMQPage
+                      status={rabbitMQ}
+                      loading={rabbitLoading}
+                      error={rabbitError}
+                      onRefresh={() => void loadRabbitMQ()}
+                    />
+                  )}
+                  {page === "audit" && (
+                    <AuditPage
+                      logs={auditLogs}
+                      nextCursor={auditNextCursor}
+                      loading={auditLoading}
+                      error={auditError}
+                      onRefresh={() => void loadAuditLogs()}
+                      onLoadMore={() => {
+                        if (auditNextCursor) void loadAuditLogs(auditNextCursor);
+                      }}
+                    />
+                  )}
+                </>
               )}
             </>
           )}
 
           <footer className="content-footer">
             <span>Nexus Gateway control plane</span>
-            <span>Credentials stay in tab memory only</span>
+            <span>Admin sessions use HttpOnly signed cookies</span>
           </footer>
         </main>
       </div>
@@ -1136,11 +1397,15 @@ function App() {
 }
 
 function ConnectionPanel({
+  authMode,
+  setAuthMode,
   keyInput,
   setKeyInput,
   onConnect,
   connecting,
 }: {
+  authMode: "admin" | "consumer";
+  setAuthMode: (mode: "admin" | "consumer") => void;
   keyInput: string;
   setKeyInput: (value: string) => void;
   onConnect: (event: FormEvent<HTMLFormElement>) => void;
@@ -1149,26 +1414,41 @@ function ConnectionPanel({
   return (
     <section className="connect-layout">
       <div className="connect-card">
-        <div className="connect-header">
-          <span className="connect-symbol">
-            <LockKeyhole size={16} />
-          </span>
-          <span className="connect-kicker">admin session</span>
+        <div className="mode-tabs" role="tablist" aria-label="Sign in mode">
+          <button
+            type="button"
+            className={`mode-tab ${authMode === "admin" ? "mode-tab-active" : ""}`}
+            onClick={() => setAuthMode("admin")}
+          >
+            Administrator
+          </button>
+          <button
+            type="button"
+            className={`mode-tab ${authMode === "consumer" ? "mode-tab-active" : ""}`}
+            onClick={() => setAuthMode("consumer")}
+          >
+            API consumer
+          </button>
         </div>
-        <h2>Authenticate with administrator key</h2>
+        <h2>{authMode === "admin" ? "Sign in to control plane" : "Open tenant self-service portal"}</h2>
         <p>
-          Enter your gateway admin key to inspect tenants, routing policies, logs, and queue health.
-          The key is never written to browser storage.
+          {authMode === "admin"
+            ? "Uses a signed HttpOnly session cookie so reloading keeps you signed in without exposing credentials to JavaScript."
+            : "Sign in with your tenant API key to inspect your routes, traffic trends, logs, and rotate your key."}
         </p>
         <form onSubmit={onConnect} className="connect-form">
-          <label htmlFor="admin-key">x-admin-key</label>
+          <label htmlFor="admin-key">{authMode === "admin" ? "x-admin-key" : "x-api-key"}</label>
           <div className="input-with-icon">
             <KeyRound size={15} />
             <input
               id="admin-key"
               type="password"
               autoComplete="off"
-              placeholder="ADMIN_API_KEY from .env"
+              placeholder={
+                authMode === "admin"
+                  ? "ADMIN_API_KEY or ADMIN_CREDENTIALS key"
+                  : "ngw_live_..."
+              }
               value={keyInput}
               onChange={(event) => setKeyInput(event.target.value)}
               required
@@ -1177,11 +1457,12 @@ function ConnectionPanel({
           <button className="button button-primary button-wide" type="submit" disabled={connecting}>
             {connecting ? (
               <>
-                <LoaderCircle size={15} className="spin" /> Connecting…
+                <LoaderCircle size={15} className="spin" /> Authenticating…
               </>
             ) : (
               <>
-                Open control plane <ArrowUpRight size={15} />
+                {authMode === "admin" ? "Open control plane" : "Open tenant portal"}
+                <ArrowUpRight size={15} />
               </>
             )}
           </button>
@@ -1196,7 +1477,11 @@ function ConnectionPanel({
           <div className="connect-spec-title">Runtime specification</div>
           <div className="connect-spec-list">
             <div className="connect-spec-row">
-              <span>Authentication</span>
+              <span>Admin auth</span>
+              <code>HttpOnly cookie · RBAC</code>
+            </div>
+            <div className="connect-spec-row">
+              <span>Tenant auth</span>
               <code>API key · JWT/OIDC · HMAC</code>
             </div>
             <div className="connect-spec-row">
@@ -1204,12 +1489,8 @@ function ConnectionPanel({
               <code>RR · WRR · LC · Canary · B/G</code>
             </div>
             <div className="connect-spec-row">
-              <span>Resilience</span>
-              <code>Redis limits · Circuit breaker</code>
-            </div>
-            <div className="connect-spec-row">
-              <span>Event pipeline</span>
-              <code>Outbox · RabbitMQ · Worker</code>
+              <span>Route matching</span>
+              <code>Exact & wildcard (/*)</code>
             </div>
             <div className="connect-spec-row">
               <span>Telemetry</span>
@@ -1512,12 +1793,14 @@ function OverviewPage({
 function TenantsPage({
   tenants,
   activeTenantId,
+  canAdmin,
   busy,
   onCreate,
   onSelect,
 }: {
   tenants: Tenant[];
   activeTenantId: string;
+  canAdmin: boolean;
   busy: boolean;
   onCreate: (name: string, slug: string) => Promise<void>;
   onSelect: (id: string) => void;
@@ -1544,6 +1827,7 @@ function TenantsPage({
                   onChange={(event) => setName(event.target.value)}
                   placeholder="Northstar Labs"
                   maxLength={200}
+                  disabled={!canAdmin}
                   required
                 />
               </Field>
@@ -1555,11 +1839,12 @@ function TenantsPage({
                   }
                   placeholder="northstar-labs"
                   pattern="[a-z0-9-]+"
+                  disabled={!canAdmin}
                   required
                 />
               </Field>
             </div>
-            <button className="button button-primary" type="submit" disabled={busy}>
+            <button className="button button-primary" type="submit" disabled={busy || !canAdmin}>
               <Plus size={14} /> Create tenant
             </button>
           </form>
@@ -1576,11 +1861,7 @@ function TenantsPage({
         </Panel>
       </div>
 
-      <Panel
-        title="Tenants"
-        subtitle={`${tenants.length} configured`}
-        flush
-      >
+      <Panel title="Tenants" subtitle={`${tenants.length} configured`} flush>
         {tenants.length ? (
           <div className="tenant-list">
             {tenants.map((item) => (
@@ -1620,6 +1901,7 @@ function TenantsPage({
 function KeysPage({
   tenant,
   keys,
+  canAdmin,
   busy,
   newKey,
   onCreate,
@@ -1630,19 +1912,31 @@ function KeysPage({
 }: {
   tenant: Tenant | undefined;
   keys: ApiKeyRecord[];
+  canAdmin: boolean;
   busy: boolean;
   newKey: NewApiKey | null;
-  onCreate: (name: string) => Promise<void>;
+  onCreate: (name: string, expiresAt?: string) => Promise<void>;
   onRevoke: (id: string) => Promise<void>;
   onTest: (secret: string) => Promise<void>;
   onDismissSecret: () => void;
   onGoTenants: () => void;
 }) {
   const [name, setName] = useState("");
+  const [expiryPreset, setExpiryPreset] = useState<"never" | "7d" | "30d" | "90d" | "custom">("never");
+  const [customExpiry, setCustomExpiry] = useState("");
   const [testSecret, setTestSecret] = useState("");
   const activeKeys = keys.filter((key) => !key.revokedAt);
 
   if (!tenant) return <TenantRequired feature="API key management" onGoTenants={onGoTenants} />;
+
+  function computeExpiresAt(): string | undefined {
+    const now = Date.now();
+    if (expiryPreset === "7d") return new Date(now + 7 * 86_400_000).toISOString();
+    if (expiryPreset === "30d") return new Date(now + 30 * 86_400_000).toISOString();
+    if (expiryPreset === "90d") return new Date(now + 90 * 86_400_000).toISOString();
+    if (expiryPreset === "custom" && customExpiry) return new Date(customExpiry).toISOString();
+    return undefined;
+  }
 
   return (
     <>
@@ -1652,19 +1946,49 @@ function KeysPage({
             className="form-stack"
             onSubmit={(event) => {
               event.preventDefault();
-              void onCreate(name.trim());
+              void onCreate(name.trim(), computeExpiresAt());
               setName("");
+              setExpiryPreset("never");
+              setCustomExpiry("");
             }}
           >
-            <Field label="Label" hint="Service or environment identifier.">
-              <input
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="production-api"
-                maxLength={200}
-              />
-            </Field>
-            <button className="button button-primary" type="submit" disabled={busy}>
+            <div className="form-row">
+              <Field label="Label" hint="Service or environment identifier.">
+                <input
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder="production-api"
+                  maxLength={200}
+                  disabled={!canAdmin}
+                />
+              </Field>
+              <Field label="Expiration">
+                <select
+                  value={expiryPreset}
+                  disabled={!canAdmin}
+                  onChange={(event) =>
+                    setExpiryPreset(event.target.value as typeof expiryPreset)
+                  }
+                >
+                  <option value="never">Never expires</option>
+                  <option value="7d">7 days</option>
+                  <option value="30d">30 days</option>
+                  <option value="90d">90 days</option>
+                  <option value="custom">Custom date</option>
+                </select>
+              </Field>
+            </div>
+            {expiryPreset === "custom" && (
+              <Field label="Expiry date & time">
+                <input
+                  type="datetime-local"
+                  value={customExpiry}
+                  onChange={(event) => setCustomExpiry(event.target.value)}
+                  required
+                />
+              </Field>
+            )}
+            <button className="button button-primary" type="submit" disabled={busy || !canAdmin}>
               <Plus size={14} /> Issue key
             </button>
           </form>
@@ -1710,7 +2034,7 @@ function KeysPage({
                 <tr>
                   <th>Name</th>
                   <th>Prefix</th>
-                  <th>Created</th>
+                  <th>Expires</th>
                   <th>Last used</th>
                   <th>Status</th>
                   <th aria-label="Actions" />
@@ -1726,7 +2050,7 @@ function KeysPage({
                     <td>
                       <code className="key-prefix">{key.prefix}••••••</code>
                     </td>
-                    <td className="mono">{dateLabel(key.createdAt)}</td>
+                    <td className="mono">{dateLabel(key.expiresAt)}</td>
                     <td className="mono">{dateLabel(key.lastUsedAt)}</td>
                     <td>
                       <StatusBadge
@@ -1741,7 +2065,7 @@ function KeysPage({
                       />
                     </td>
                     <td className="table-action">
-                      {!key.revokedAt && (
+                      {!key.revokedAt && canAdmin && (
                         <button
                           className="button button-quiet-danger"
                           disabled={busy}
@@ -1809,16 +2133,22 @@ function RoutingPage({
   tenant,
   upstreams,
   routes,
+  canConfigure,
   busy,
   onCreateUpstream,
+  onUpdateUpstream,
+  onDeleteUpstream,
   onCreateRoute,
-  onUpdateUpstreamWeight,
+  onUpdateRoute,
+  onDeleteRoute,
+  onPurgeCache,
   onSwitchBlueGreen,
   onGoTenants,
 }: {
   tenant: Tenant | undefined;
   upstreams: Upstream[];
   routes: GatewayRoute[];
+  canConfigure: boolean;
   busy: boolean;
   onCreateUpstream: (input: {
     name: string;
@@ -1827,16 +2157,15 @@ function RoutingPage({
     weight: number;
     timeoutMs: number;
   }) => Promise<void>;
-  onCreateRoute: (input: {
-    name: string;
-    publicPath: string;
-    methods: string[];
-    upstreamIds: string[];
-    balancingStrategy: string;
-    retryCount: number;
-    requireRequestSignature: boolean;
-  }) => Promise<void>;
-  onUpdateUpstreamWeight: (upstreamId: string, weight: number) => Promise<void>;
+  onUpdateUpstream: (
+    upstreamId: string,
+    patch: Partial<Pick<Upstream, "name" | "baseUrl" | "healthCheckPath" | "weight" | "timeoutMs">>,
+  ) => Promise<void>;
+  onDeleteUpstream: (upstreamId: string) => Promise<void>;
+  onCreateRoute: (input: Record<string, unknown>) => Promise<void>;
+  onUpdateRoute: (routeId: string, patch: Record<string, unknown>) => Promise<void>;
+  onDeleteRoute: (routeId: string) => Promise<void>;
+  onPurgeCache: (routeId: string) => Promise<void>;
   onSwitchBlueGreen: (routeId: string, activeUpstreamId: string) => Promise<void>;
   onGoTenants: () => void;
 }) {
@@ -1845,6 +2174,7 @@ function RoutingPage({
   const [healthCheckPath, setHealthCheckPath] = useState("/health");
   const [weight, setWeight] = useState("1");
   const [timeoutMs, setTimeoutMs] = useState("10000");
+
   const [routeName, setRouteName] = useState("");
   const [publicPath, setPublicPath] = useState("");
   const [methods, setMethods] = useState<string[]>(["GET"]);
@@ -1852,9 +2182,20 @@ function RoutingPage({
   const [balancingStrategy, setBalancingStrategy] = useState("ROUND_ROBIN");
   const [retryCount, setRetryCount] = useState("0");
   const [requireRequestSignature, setRequireRequestSignature] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [cacheTtlSeconds, setCacheTtlSeconds] = useState("0");
+  const [allowedIps, setAllowedIps] = useState("");
+  const [deniedIps, setDeniedIps] = useState("");
+  const [removeHeaders, setRemoveHeaders] = useState("");
+  const [removeFields, setRemoveFields] = useState("");
+  const [renameFields, setRenameFields] = useState("");
+
   const [activeUpstreamSelections, setActiveUpstreamSelections] = useState<Record<string, string>>(
     {},
   );
+  const [curlRoute, setCurlRoute] = useState<GatewayRoute | null>(null);
+  const [editingRoute, setEditingRoute] = useState<GatewayRoute | null>(null);
+  const [editingUpstream, setEditingUpstream] = useState<Upstream | null>(null);
 
   if (!tenant) return <TenantRequired feature="Routing configuration" onGoTenants={onGoTenants} />;
 
@@ -1876,6 +2217,10 @@ function RoutingPage({
 
   function submitRoute(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    const hdrs = parseCsvList(removeHeaders);
+    const flds = parseCsvList(removeFields);
+    const renames = parseRenameMap(renameFields);
+    const hasTransform = hdrs.length || flds.length || Object.keys(renames).length;
     void onCreateRoute({
       name: routeName.trim(),
       publicPath: publicPath.startsWith("/") ? publicPath.trim() : `/${publicPath.trim()}`,
@@ -1884,6 +2229,18 @@ function RoutingPage({
       balancingStrategy,
       retryCount: Number(retryCount),
       requireRequestSignature,
+      cacheTtlSeconds: Number(cacheTtlSeconds) || 0,
+      allowedIps: parseCsvList(allowedIps),
+      deniedIps: parseCsvList(deniedIps),
+      ...(hasTransform
+        ? {
+            responseTransform: {
+              removeHeaders: hdrs,
+              removeFields: flds,
+              renameFields: renames,
+            },
+          }
+        : {}),
     });
     setRouteName("");
     setPublicPath("");
@@ -1892,6 +2249,12 @@ function RoutingPage({
     setBalancingStrategy("ROUND_ROBIN");
     setRetryCount("0");
     setRequireRequestSignature(false);
+    setCacheTtlSeconds("0");
+    setAllowedIps("");
+    setDeniedIps("");
+    setRemoveHeaders("");
+    setRemoveFields("");
+    setRenameFields("");
   }
 
   function toggleMethod(method: string) {
@@ -1910,6 +2273,7 @@ function RoutingPage({
                 value={upstreamName}
                 onChange={(event) => setUpstreamName(event.target.value)}
                 placeholder="catalog-api"
+                disabled={!canConfigure}
                 required
               />
             </Field>
@@ -1919,6 +2283,7 @@ function RoutingPage({
                 value={baseUrl}
                 onChange={(event) => setBaseUrl(event.target.value)}
                 placeholder="http://host.docker.internal:3457"
+                disabled={!canConfigure}
                 required
               />
             </Field>
@@ -1928,6 +2293,7 @@ function RoutingPage({
                 onChange={(event) => setHealthCheckPath(event.target.value)}
                 placeholder="/health"
                 pattern="\/[A-Za-z0-9._~\/-]*"
+                disabled={!canConfigure}
                 required
               />
             </Field>
@@ -1939,6 +2305,7 @@ function RoutingPage({
                   max="100"
                   value={weight}
                   onChange={(event) => setWeight(event.target.value)}
+                  disabled={!canConfigure}
                   required
                 />
               </Field>
@@ -1949,17 +2316,18 @@ function RoutingPage({
                   max="120000"
                   value={timeoutMs}
                   onChange={(event) => setTimeoutMs(event.target.value)}
+                  disabled={!canConfigure}
                   required
                 />
               </Field>
             </div>
-            <button className="button button-primary" type="submit" disabled={busy}>
+            <button className="button button-primary" type="submit" disabled={busy || !canConfigure}>
               <Plus size={14} /> Add upstream
             </button>
           </form>
         </Panel>
 
-        <Panel title="Publish route" subtitle="Map a public path to upstream targets.">
+        <Panel title="Publish route" subtitle="Supports exact paths or trailing wildcards (/v1/*).">
           <form className="form-stack" onSubmit={submitRoute}>
             <div className="form-row">
               <Field label="Route name">
@@ -1967,14 +2335,16 @@ function RoutingPage({
                   value={routeName}
                   onChange={(event) => setRouteName(event.target.value)}
                   placeholder="Catalog API"
+                  disabled={!canConfigure}
                   required
                 />
               </Field>
-              <Field label="Public path">
+              <Field label="Public path" hint="Exact or prefix wildcard (e.g. /v1/users/*).">
                 <input
                   value={publicPath}
                   onChange={(event) => setPublicPath(event.target.value)}
                   placeholder="/catalog"
+                  disabled={!canConfigure}
                   required
                 />
               </Field>
@@ -1984,6 +2354,7 @@ function RoutingPage({
                 {["GET", "POST", "PUT", "PATCH", "DELETE"].map((method) => (
                   <button
                     type="button"
+                    disabled={!canConfigure}
                     className={`method-chip ${methods.includes(method) ? "method-chip-active" : ""}`}
                     onClick={() => toggleMethod(method)}
                     key={method}
@@ -1997,6 +2368,7 @@ function RoutingPage({
               <Field label="Strategy">
                 <select
                   value={balancingStrategy}
+                  disabled={!canConfigure}
                   onChange={(event) => setBalancingStrategy(event.target.value)}
                 >
                   <option value="ROUND_ROBIN">Round robin</option>
@@ -2014,6 +2386,7 @@ function RoutingPage({
                   max="5"
                   value={retryCount}
                   onChange={(event) => setRetryCount(event.target.value)}
+                  disabled={!canConfigure}
                   required
                 />
               </Field>
@@ -2022,6 +2395,7 @@ function RoutingPage({
               <input
                 type="checkbox"
                 checked={requireRequestSignature}
+                disabled={!canConfigure}
                 onChange={(event) => setRequireRequestSignature(event.target.checked)}
               />
               <span>
@@ -2029,6 +2403,79 @@ function RoutingPage({
                 <small>Validates x-nexus-timestamp and x-nexus-signature headers.</small>
               </span>
             </label>
+
+            <button
+              type="button"
+              className="advanced-toggle"
+              onClick={() => setShowAdvanced((open) => !open)}
+            >
+              <ChevronDown
+                size={14}
+                style={{ transform: showAdvanced ? "rotate(180deg)" : "none" }}
+              />
+              Advanced options (cache, IP filters, response transforms)
+            </button>
+
+            {showAdvanced && (
+              <div className="advanced-box">
+                <Field label="Redis cache TTL (seconds, 0–3600)" hint="Caches eligible JSON GET responses.">
+                  <input
+                    type="number"
+                    min="0"
+                    max="3600"
+                    value={cacheTtlSeconds}
+                    disabled={!canConfigure}
+                    onChange={(event) => setCacheTtlSeconds(event.target.value)}
+                  />
+                </Field>
+                <div className="form-row">
+                  <Field label="Allowed IPs / CIDRs" hint="Comma-separated.">
+                    <input
+                      value={allowedIps}
+                      disabled={!canConfigure}
+                      placeholder="10.0.0.0/8, 127.0.0.1"
+                      onChange={(event) => setAllowedIps(event.target.value)}
+                    />
+                  </Field>
+                  <Field label="Denied IPs / CIDRs" hint="Deny takes precedence.">
+                    <input
+                      value={deniedIps}
+                      disabled={!canConfigure}
+                      placeholder="203.0.113.0/24"
+                      onChange={(event) => setDeniedIps(event.target.value)}
+                    />
+                  </Field>
+                </div>
+                <div className="form-row">
+                  <Field label="Remove headers" hint="Comma-separated.">
+                    <input
+                      value={removeHeaders}
+                      disabled={!canConfigure}
+                      placeholder="x-powered-by, server"
+                      onChange={(event) => setRemoveHeaders(event.target.value)}
+                    />
+                  </Field>
+                  <Field label="Remove JSON fields" hint="Comma-separated.">
+                    <input
+                      value={removeFields}
+                      disabled={!canConfigure}
+                      placeholder="internalId, secret"
+                      onChange={(event) => setRemoveFields(event.target.value)}
+                    />
+                  </Field>
+                </div>
+                <Field label="Rename JSON fields" hint="One mapping per line or comma: oldKey:newKey">
+                  <textarea
+                    className="textarea-mono"
+                    value={renameFields}
+                    disabled={!canConfigure}
+                    placeholder="message:title"
+                    onChange={(event) => setRenameFields(event.target.value)}
+                  />
+                </Field>
+              </div>
+            )}
+
             <Field label="Targets">
               {upstreams.length ? (
                 <div className="upstream-picker">
@@ -2036,6 +2483,7 @@ function RoutingPage({
                     <label className="upstream-option" key={upstream.id}>
                       <input
                         type="checkbox"
+                        disabled={!canConfigure}
                         checked={upstreamIds.includes(upstream.id)}
                         onChange={(event) =>
                           setUpstreamIds((current) =>
@@ -2062,6 +2510,7 @@ function RoutingPage({
               type="submit"
               disabled={
                 busy ||
+                !canConfigure ||
                 !upstreamIds.length ||
                 !methods.length ||
                 (["CANARY", "BLUE_GREEN"].includes(balancingStrategy) && upstreamIds.length < 2)
@@ -2085,10 +2534,9 @@ function RoutingPage({
                 <tr>
                   <th>Route</th>
                   <th>Public path</th>
-                  <th>Methods</th>
-                  <th>Targets</th>
                   <th>Policy</th>
                   <th>Status</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -2096,26 +2544,30 @@ function RoutingPage({
                   <tr key={route.id}>
                     <td>
                       <div className="table-primary">{route.name}</div>
-                      <div className="table-secondary">{route.id}</div>
-                    </td>
-                    <td>
-                      <code className="path-code">{route.publicPath}</code>
-                    </td>
-                    <td>
-                      <div className="method-list">
+                      <div className="method-list" style={{ marginTop: "4px" }}>
                         {route.methods.map((method) => (
                           <span key={method}>{method}</span>
                         ))}
                       </div>
                     </td>
-                    <td className="mono">{route.upstreamIds.length || (route.upstreamId ? 1 : 0)}</td>
+                    <td>
+                      <code className="path-code">{route.publicPath}</code>
+                      <div className="table-secondary">
+                        {route.upstreamIds.length || (route.upstreamId ? 1 : 0)} target(s)
+                      </div>
+                    </td>
                     <td>
                       <div className="table-primary">
                         {route.balancingStrategy.replaceAll("_", " ")}
                       </div>
-                      <div className="table-secondary">
-                        {route.retryCount} retries
-                        {route.requireRequestSignature ? " · signed" : ""}
+                      <div className="route-meta-tags">
+                        {route.retryCount > 0 && <span className="meta-tag">{route.retryCount} retries</span>}
+                        {route.requireRequestSignature && <span className="meta-tag">HMAC</span>}
+                        {route.cacheTtlSeconds > 0 && <span className="meta-tag">cache {route.cacheTtlSeconds}s</span>}
+                        {(route.allowedIps.length > 0 || route.deniedIps.length > 0) && (
+                          <span className="meta-tag">IP filter</span>
+                        )}
+                        {route.responseTransform && <span className="meta-tag">transform</span>}
                       </div>
                     </td>
                     <td>
@@ -2125,6 +2577,7 @@ function RoutingPage({
                           tone={route.active ? "good" : "warning"}
                         />
                         {route.balancingStrategy === "BLUE_GREEN" &&
+                          canConfigure &&
                           (() => {
                             const targetIds = route.upstreamIds.length
                               ? route.upstreamIds
@@ -2174,6 +2627,55 @@ function RoutingPage({
                           })()}
                       </div>
                     </td>
+                    <td>
+                      <div className="row-actions">
+                        <button
+                          className="button button-outline button-small"
+                          title="Copy cURL / signed snippet"
+                          onClick={() => setCurlRoute(route)}
+                        >
+                          <Terminal size={13} /> cURL
+                        </button>
+                        {canConfigure && (
+                          <>
+                            <button
+                              className="button button-outline button-small"
+                              title={route.active ? "Pause route" : "Resume route"}
+                              disabled={busy}
+                              onClick={() => void onUpdateRoute(route.id, { active: !route.active })}
+                            >
+                              {route.active ? <Pause size={13} /> : <Play size={13} />}
+                            </button>
+                            <button
+                              className="button button-outline button-small"
+                              title="Edit route"
+                              disabled={busy}
+                              onClick={() => setEditingRoute(route)}
+                            >
+                              <Pencil size={13} />
+                            </button>
+                            {route.cacheTtlSeconds > 0 && (
+                              <button
+                                className="button button-outline button-small"
+                                title="Purge Redis cache"
+                                disabled={busy}
+                                onClick={() => void onPurgeCache(route.id)}
+                              >
+                                Purge
+                              </button>
+                            )}
+                            <button
+                              className="button button-quiet-danger"
+                              title="Delete route"
+                              disabled={busy}
+                              onClick={() => void onDeleteRoute(route.id)}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -2188,11 +2690,7 @@ function RoutingPage({
         )}
       </Panel>
 
-      <Panel
-        title="Upstream targets"
-        subtitle={`${upstreams.length} registered`}
-        flush
-      >
+      <Panel title="Upstream targets" subtitle={`${upstreams.length} registered`} flush>
         {upstreams.length ? (
           <div className="upstream-grid">
             {upstreams.map((upstream) => (
@@ -2220,7 +2718,7 @@ function RoutingPage({
                     const form = new FormData(event.currentTarget);
                     const nextWeight = Number(form.get("weight"));
                     if (Number.isInteger(nextWeight) && nextWeight >= 1 && nextWeight <= 100) {
-                      void onUpdateUpstreamWeight(upstream.id, nextWeight);
+                      void onUpdateUpstream(upstream.id, { weight: nextWeight });
                     }
                   }}
                 >
@@ -2234,11 +2732,16 @@ function RoutingPage({
                       max="100"
                       step="1"
                       defaultValue={upstream.weight}
+                      disabled={!canConfigure}
                       aria-label={`Canary weight for ${upstream.name}`}
                       required
                     />
                   </label>
-                  <button className="button button-outline button-small" type="submit" disabled={busy}>
+                  <button
+                    className="button button-outline button-small"
+                    type="submit"
+                    disabled={busy || !canConfigure}
+                  >
                     Save
                   </button>
                 </form>
@@ -2255,6 +2758,24 @@ function RoutingPage({
                     }
                   />
                 </div>
+                {canConfigure && (
+                  <div className="row-actions">
+                    <button
+                      className="button button-outline button-small"
+                      disabled={busy}
+                      onClick={() => setEditingUpstream(upstream)}
+                    >
+                      <Pencil size={13} /> Edit
+                    </button>
+                    <button
+                      className="button button-quiet-danger"
+                      disabled={busy}
+                      onClick={() => void onDeleteUpstream(upstream.id)}
+                    >
+                      <Trash2 size={13} /> Delete
+                    </button>
+                  </div>
+                )}
               </article>
             ))}
           </div>
@@ -2266,19 +2787,333 @@ function RoutingPage({
           />
         )}
       </Panel>
+
+      {curlRoute && (
+        <CurlHelperModal
+          route={curlRoute}
+          baseUrl={publicGatewayBase}
+          onClose={() => setCurlRoute(null)}
+        />
+      )}
+
+      {editingRoute && (
+        <EditRouteModal
+          route={editingRoute}
+          upstreams={upstreams}
+          busy={busy}
+          onClose={() => setEditingRoute(null)}
+          onSave={async (patch) => {
+            await onUpdateRoute(editingRoute.id, patch);
+            setEditingRoute(null);
+          }}
+        />
+      )}
+
+      {editingUpstream && (
+        <EditUpstreamModal
+          upstream={editingUpstream}
+          busy={busy}
+          onClose={() => setEditingUpstream(null)}
+          onSave={async (patch) => {
+            await onUpdateUpstream(editingUpstream.id, patch);
+            setEditingUpstream(null);
+          }}
+        />
+      )}
     </>
+  );
+}
+
+function EditRouteModal({
+  route,
+  upstreams,
+  busy,
+  onClose,
+  onSave,
+}: {
+  route: GatewayRoute;
+  upstreams: Upstream[];
+  busy: boolean;
+  onClose: () => void;
+  onSave: (patch: Record<string, unknown>) => Promise<void>;
+}) {
+  const [name, setName] = useState(route.name);
+  const [publicPath, setPublicPath] = useState(route.publicPath);
+  const [methods, setMethods] = useState(route.methods);
+  const [strategy, setStrategy] = useState(route.balancingStrategy);
+  const [retryCount, setRetryCount] = useState(String(route.retryCount));
+  const [signed, setSigned] = useState(route.requireRequestSignature);
+  const [cacheTtl, setCacheTtl] = useState(String(route.cacheTtlSeconds ?? 0));
+  const [allowedIps, setAllowedIps] = useState((route.allowedIps ?? []).join(", "));
+  const [deniedIps, setDeniedIps] = useState((route.deniedIps ?? []).join(", "));
+  const [removeHeaders, setRemoveHeaders] = useState(
+    (route.responseTransform?.removeHeaders ?? []).join(", "),
+  );
+  const [removeFields, setRemoveFields] = useState(
+    (route.responseTransform?.removeFields ?? []).join(", "),
+  );
+  const [renameFields, setRenameFields] = useState(
+    formatRenameMap(route.responseTransform?.renameFields),
+  );
+  const [selectedUpstreams, setSelectedUpstreams] = useState<string[]>(
+    route.upstreamIds.length ? route.upstreamIds : route.upstreamId ? [route.upstreamId] : [],
+  );
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const hdrs = parseCsvList(removeHeaders);
+    const flds = parseCsvList(removeFields);
+    const renames = parseRenameMap(renameFields);
+    const hasTransform = hdrs.length || flds.length || Object.keys(renames).length;
+    void onSave({
+      name: name.trim(),
+      publicPath: publicPath.trim(),
+      methods,
+      balancingStrategy: strategy,
+      retryCount: Number(retryCount),
+      requireRequestSignature: signed,
+      cacheTtlSeconds: Number(cacheTtl) || 0,
+      allowedIps: parseCsvList(allowedIps),
+      deniedIps: parseCsvList(deniedIps),
+      upstreamIds: selectedUpstreams,
+      responseTransform: hasTransform
+        ? { removeHeaders: hdrs, removeFields: flds, renameFields: renames }
+        : null,
+    });
+  }
+
+  return (
+    <div className="modal-backdrop" role="presentation">
+      <section className="secret-modal modal-wide" role="dialog" aria-modal="true">
+        <button className="icon-button modal-close" onClick={onClose} aria-label="Close">
+          <X size={15} />
+        </button>
+        <h2>Edit route</h2>
+        <form className="form-stack" onSubmit={submit}>
+          <div className="form-row">
+            <Field label="Name">
+              <input value={name} onChange={(e) => setName(e.target.value)} required />
+            </Field>
+            <Field label="Public path">
+              <input value={publicPath} onChange={(e) => setPublicPath(e.target.value)} required />
+            </Field>
+          </div>
+          <Field label="Methods">
+            <div className="method-picker">
+              {["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`method-chip ${methods.includes(m) ? "method-chip-active" : ""}`}
+                  onClick={() =>
+                    setMethods((curr) =>
+                      curr.includes(m) ? curr.filter((x) => x !== m) : [...curr, m],
+                    )
+                  }
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </Field>
+          <div className="form-row">
+            <Field label="Strategy">
+              <select value={strategy} onChange={(e) => setStrategy(e.target.value)}>
+                <option value="ROUND_ROBIN">Round robin</option>
+                <option value="WEIGHTED_ROUND_ROBIN">Weighted round robin</option>
+                <option value="LEAST_CONNECTIONS">Least connections</option>
+                <option value="CANARY">Canary by weight</option>
+                <option value="BLUE_GREEN">Blue-green</option>
+                <option value="STICKY_SESSION">Sticky sessions</option>
+              </select>
+            </Field>
+            <Field label="Retries (0–5)">
+              <input
+                type="number"
+                min="0"
+                max="5"
+                value={retryCount}
+                onChange={(e) => setRetryCount(e.target.value)}
+              />
+            </Field>
+          </div>
+          <div className="form-row">
+            <Field label="Cache TTL (seconds)">
+              <input
+                type="number"
+                min="0"
+                max="3600"
+                value={cacheTtl}
+                onChange={(e) => setCacheTtl(e.target.value)}
+              />
+            </Field>
+            <label className="checkbox-row" style={{ alignSelf: "end" }}>
+              <input
+                type="checkbox"
+                checked={signed}
+                onChange={(e) => setSigned(e.target.checked)}
+              />
+              <span><strong>HMAC signing</strong></span>
+            </label>
+          </div>
+          <div className="form-row">
+            <Field label="Allowed IPs">
+              <input value={allowedIps} onChange={(e) => setAllowedIps(e.target.value)} />
+            </Field>
+            <Field label="Denied IPs">
+              <input value={deniedIps} onChange={(e) => setDeniedIps(e.target.value)} />
+            </Field>
+          </div>
+          <div className="form-row">
+            <Field label="Remove headers">
+              <input value={removeHeaders} onChange={(e) => setRemoveHeaders(e.target.value)} />
+            </Field>
+            <Field label="Remove fields">
+              <input value={removeFields} onChange={(e) => setRemoveFields(e.target.value)} />
+            </Field>
+          </div>
+          <Field label="Rename fields (old:new)">
+            <textarea
+              className="textarea-mono"
+              value={renameFields}
+              onChange={(e) => setRenameFields(e.target.value)}
+            />
+          </Field>
+          <Field label="Upstream targets">
+            <div className="upstream-picker">
+              {upstreams.map((u) => (
+                <label className="upstream-option" key={u.id}>
+                  <input
+                    type="checkbox"
+                    checked={selectedUpstreams.includes(u.id)}
+                    onChange={(e) =>
+                      setSelectedUpstreams((curr) =>
+                        e.target.checked ? [...curr, u.id] : curr.filter((id) => id !== u.id),
+                      )
+                    }
+                  />
+                  <span className="upstream-option-copy">
+                    <strong>{u.name}</strong>
+                    <small>{u.baseUrl}</small>
+                  </span>
+                </label>
+              ))}
+            </div>
+          </Field>
+          <div className="modal-actions">
+            <button type="button" className="button button-outline" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="submit" className="button button-primary" disabled={busy || !methods.length}>
+              Save changes
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
+
+function EditUpstreamModal({
+  upstream,
+  busy,
+  onClose,
+  onSave,
+}: {
+  upstream: Upstream;
+  busy: boolean;
+  onClose: () => void;
+  onSave: (patch: Partial<Pick<Upstream, "name" | "baseUrl" | "healthCheckPath" | "weight" | "timeoutMs">>) => Promise<void>;
+}) {
+  const [name, setName] = useState(upstream.name);
+  const [baseUrl, setBaseUrl] = useState(upstream.baseUrl);
+  const [healthCheckPath, setHealthCheckPath] = useState(upstream.healthCheckPath);
+  const [weight, setWeight] = useState(String(upstream.weight));
+  const [timeoutMs, setTimeoutMs] = useState(String(upstream.timeoutMs));
+
+  return (
+    <div className="modal-backdrop" role="presentation">
+      <section className="secret-modal" role="dialog" aria-modal="true">
+        <button className="icon-button modal-close" onClick={onClose} aria-label="Close">
+          <X size={15} />
+        </button>
+        <h2>Edit upstream</h2>
+        <form
+          className="form-stack"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void onSave({
+              name: name.trim(),
+              baseUrl: baseUrl.trim(),
+              healthCheckPath: healthCheckPath.trim(),
+              weight: Number(weight),
+              timeoutMs: Number(timeoutMs),
+            });
+          }}
+        >
+          <Field label="Service name">
+            <input value={name} onChange={(e) => setName(e.target.value)} required />
+          </Field>
+          <Field label="Base URL">
+            <input type="url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} required />
+          </Field>
+          <Field label="Health check path">
+            <input
+              value={healthCheckPath}
+              onChange={(e) => setHealthCheckPath(e.target.value)}
+              pattern="\/[A-Za-z0-9._~\/-]*"
+              required
+            />
+          </Field>
+          <div className="form-row">
+            <Field label="Weight (1–100)">
+              <input
+                type="number"
+                min="1"
+                max="100"
+                value={weight}
+                onChange={(e) => setWeight(e.target.value)}
+                required
+              />
+            </Field>
+            <Field label="Timeout (ms)">
+              <input
+                type="number"
+                min="1"
+                max="120000"
+                value={timeoutMs}
+                onChange={(e) => setTimeoutMs(e.target.value)}
+                required
+              />
+            </Field>
+          </div>
+          <div className="modal-actions">
+            <button type="button" className="button button-outline" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="submit" className="button button-primary" disabled={busy}>
+              Save upstream
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
   );
 }
 
 function AnalyticsPage({
   tenant,
   analytics,
+  range,
+  onChangeRange,
   logs,
   metrics,
   onGoTenants,
 }: {
   tenant: Tenant | undefined;
   analytics: Analytics | null;
+  range: RangeKey;
+  onChangeRange: (range: RangeKey) => void;
   logs: RequestLog[];
   metrics: Metrics | null;
   onGoTenants: () => void;
@@ -2299,7 +3134,7 @@ function AnalyticsPage({
       <TelemetryStrip
         items={[
           {
-            label: "Persisted requests",
+            label: `Persisted (${range})`,
             value: compactNumber(analytics?.total ?? 0),
             detail: tenant.slug,
           },
@@ -2325,6 +3160,35 @@ function AnalyticsPage({
           },
         ]}
       />
+
+      <Panel
+        title="Traffic & latency trend"
+        subtitle={`Time-series buckets for ${tenant.name}`}
+        flush
+        action={
+          <div className="range-group" role="group" aria-label="Time range">
+            {(["1h", "24h", "7d", "all"] as const).map((option) => (
+              <button
+                key={option}
+                className={`range-button ${range === option ? "range-button-active" : ""}`}
+                onClick={() => onChangeRange(option)}
+              >
+                {option === "all" ? "All" : option}
+              </button>
+            ))}
+          </div>
+        }
+      >
+        {analytics?.timeseries.length ? (
+          <TrendChart buckets={analytics.timeseries} />
+        ) : (
+          <EmptyState
+            icon={BarChart3}
+            title="No traffic buckets"
+            detail="No persisted requests match this time range."
+          />
+        )}
+      </Panel>
 
       <div className="content-grid content-grid-equal">
         <BreakdownPanel
@@ -2769,6 +3633,7 @@ function GuardrailsPage({
   policy,
   upstreams,
   metrics,
+  canConfigure,
   busy,
   onSave,
   onGoTenants,
@@ -2777,6 +3642,7 @@ function GuardrailsPage({
   policy: RateLimitPolicy | null;
   upstreams: Upstream[];
   metrics: Metrics | null;
+  canConfigure: boolean;
   busy: boolean;
   onSave: (input: { requests: number; windowSec: number }) => Promise<void>;
   onGoTenants: () => void;
@@ -2794,10 +3660,7 @@ function GuardrailsPage({
   return (
     <>
       <div className="content-grid content-grid-aside">
-        <Panel
-          title="Rate limit policy"
-          subtitle="Redis-enforced atomic budget per API key."
-        >
+        <Panel title="Rate limit policy" subtitle="Redis-enforced atomic budget per API key.">
           <form
             className="form-stack"
             onSubmit={(event) => {
@@ -2812,6 +3675,7 @@ function GuardrailsPage({
                   min="1"
                   max="1000000"
                   value={requests}
+                  disabled={!canConfigure}
                   onChange={(event) => setRequests(event.target.value)}
                   required
                 />
@@ -2822,6 +3686,7 @@ function GuardrailsPage({
                   min="1"
                   max="86400"
                   value={windowSec}
+                  disabled={!canConfigure}
                   onChange={(event) => setWindowSec(event.target.value)}
                   required
                 />
@@ -2833,7 +3698,7 @@ function GuardrailsPage({
                 <strong>{windowSec || "—"}s</strong> per key
               </span>
             </div>
-            <button className="button button-primary" type="submit" disabled={busy}>
+            <button className="button button-primary" type="submit" disabled={busy || !canConfigure}>
               <ShieldCheck size={14} /> Save policy
             </button>
           </form>
