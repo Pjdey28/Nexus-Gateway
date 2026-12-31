@@ -1,3 +1,4 @@
+export { Prisma } from "@prisma/client";
 export {
   database,
   checkDatabase,

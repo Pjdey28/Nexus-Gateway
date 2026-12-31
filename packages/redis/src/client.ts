@@ -58,6 +58,20 @@ export class RedisClient {
     await this.client.del(key);
   }
 
+  async deleteByPrefix(prefix: string): Promise<number> {
+    let cursor = "0";
+    let deleted = 0;
+    const match = `${prefix}*`;
+    do {
+      const [nextCursor, keys] = await this.client.scan(cursor, "MATCH", match, "COUNT", 100);
+      cursor = nextCursor;
+      if (keys.length > 0) {
+        deleted += await this.client.del(...keys);
+      }
+    } while (cursor !== "0");
+    return deleted;
+  }
+
   async healthCheck(): Promise<boolean> {
     return this.ping();
   }
