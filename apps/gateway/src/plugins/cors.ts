@@ -53,6 +53,7 @@ export function corsPlugin(app: FastifyInstance, origins: string[]): void {
     }
 
     reply.header("Access-Control-Allow-Origin", origin);
+    reply.header("Access-Control-Allow-Credentials", "true");
     reply.header("Access-Control-Expose-Headers", exposedHeaders.join(", "));
     if (!isPreflight) {
       return;

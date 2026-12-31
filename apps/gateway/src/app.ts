@@ -37,6 +37,7 @@ import {
   appendOutboxEvent,
   checkDatabase,
   database,
+  Prisma,
   type DatabaseTransaction
 } from "@nexus/database";
 import {
@@ -54,6 +55,15 @@ import {
   transformJsonResponse,
   type ResponseTransform
 } from "./proxy/response-transform.js";
+import { isValidRoutePath, selectMatchingRoute } from "./proxy/route-match.js";
+import { buildAnalyticsSummary } from "./analytics/summary.js";
+import {
+  ADMIN_SESSION_COOKIE,
+  ADMIN_SESSION_TTL_SECONDS,
+  readCookieValue,
+  signAdminSession,
+  verifyAdminSession
+} from "./security/admin-session.js";
 import { isClientIpAllowed, isIpNetwork } from "./security/ip-filter.js";
 import { verifyRequestSignature } from "./security/request-signing.js";
 
@@ -67,6 +77,8 @@ export interface AppDependencies {
   redisConsume?: (key: string, limit: number, windowSeconds: number) => Promise<RateLimitResult>;
   cacheGet?: (key: string) => Promise<string | null>;
   cacheSet?: (key: string, value: string, ttlSeconds: number) => Promise<void>;
+  cacheDeleteByPrefix?: (prefix: string) => Promise<number>;
+  adminSessionSecret?: string;
   routeLookup?: (tenantId: string, publicPath: string) => Promise<GatewayRouteLookup | null>;
   ratePolicyLookup?: (tenantId: string) => Promise<{ requests: number; windowSec: number } | null>;
   circuitBreaker?: CircuitBreaker;
@@ -166,21 +178,31 @@ function secretsMatch(supplied: string, expected: string): boolean {
     timingSafeEqual(suppliedBuffer, expectedBuffer);
 }
 
+function responseCachePrefix(tenantId: string, routePublicPath: string): string {
+  const scope = createHash("sha256")
+    .update(`${tenantId}:${routePublicPath}`)
+    .digest("hex")
+    .slice(0, 16);
+  return `nexus:response-cache:${scope}:`;
+}
+
 function responseCacheKey(
   tenantId: string,
+  routePublicPath: string,
   apiKeyId: string,
   request: import("fastify").FastifyRequest,
   responseTransform: ResponseTransform | undefined
 ): string {
   const identity = JSON.stringify([
     tenantId,
+    routePublicPath,
     apiKeyId,
     request.method,
     request.url,
     request.headers.accept ?? "",
     responseTransform ?? null
   ]);
-  return `nexus:response-cache:${createHash("sha256").update(identity).digest("hex")}`;
+  return `${responseCachePrefix(tenantId, routePublicPath)}${createHash("sha256").update(identity).digest("hex")}`;
 }
 
 const responseCacheEntrySchema = z.object({
@@ -213,6 +235,12 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
 
   const adminApiKey = dependencies.adminApiKey ?? env.ADMIN_API_KEY;
   const adminCredentials = dependencies.adminCredentials ?? env.ADMIN_CREDENTIALS;
+  const adminSessionSecret =
+    dependencies.adminSessionSecret ??
+    env.STICKY_SESSION_SECRET ??
+    (adminApiKey
+      ? createHash("sha256").update(`nexus-admin-session:${adminApiKey}`).digest("hex")
+      : developmentPepper);
   const jwtVerifier = dependencies.jwtVerifier ??
     (env.OIDC_DISCOVERY_URL && env.OIDC_AUDIENCE
       ? createOidcTenantJwtVerifier(
@@ -643,6 +671,162 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     };
   });
 
+  app.get("/tenant/routes", {
+    preHandler: authenticateTenant
+  }, async (request) => {
+    const tenantId = request.auth!.tenantId;
+    const routes = await database.gatewayRoute.findMany({
+      where: { tenantId, active: true },
+      orderBy: { createdAt: "asc" },
+      select: {
+        id: true,
+        name: true,
+        publicPath: true,
+        methods: true,
+        balancingStrategy: true,
+        retryCount: true,
+        requireRequestSignature: true,
+        cacheTtlSeconds: true,
+        allowedIps: true,
+        deniedIps: true,
+        active: true,
+        createdAt: true
+      }
+    });
+    return { success: true, data: routes };
+  });
+
+  app.get("/tenant/rate-limit", {
+    preHandler: authenticateTenant
+  }, async (request) => {
+    const tenantId = request.auth!.tenantId;
+    const policy = await database.rateLimitPolicy.findFirst({
+      where: { tenantId },
+      orderBy: { createdAt: "asc" }
+    });
+    return {
+      success: true,
+      data: policy ?? { name: "default", requests: 100, windowSec: 60, source: "gateway default" }
+    };
+  });
+
+  app.get("/tenant/analytics", {
+    preHandler: authenticateTenant
+  }, async (request) => {
+    const tenantId = request.auth!.tenantId;
+    const query = z.object({
+      from: z.string().datetime().optional(),
+      to: z.string().datetime().optional()
+    }).parse(request.query);
+    const fromDate = query.from ? new Date(query.from) : undefined;
+    const toDate = query.to ? new Date(query.to) : undefined;
+    const logs = await database.requestLog.findMany({
+      where: {
+        tenantId,
+        createdAt: {
+          ...(fromDate ? { gte: fromDate } : {}),
+          ...(toDate ? { lte: toDate } : {})
+        }
+      },
+      orderBy: { createdAt: "desc" }
+    });
+    return {
+      success: true,
+      data: buildAnalyticsSummary(logs, fromDate, toDate)
+    };
+  });
+
+  app.get("/tenant/request-logs", {
+    preHandler: authenticateTenant
+  }, async (request) => {
+    const tenantId = request.auth!.tenantId;
+    const logs = await database.requestLog.findMany({
+      where: { tenantId },
+      orderBy: { createdAt: "desc" },
+      take: 100
+    });
+    return { success: true, data: logs };
+  });
+
+  app.get("/tenant/api-keys", {
+    preHandler: authenticateTenant
+  }, async (request) => {
+    const tenantId = request.auth!.tenantId;
+    const keys = await database.apiKey.findMany({
+      where: { tenantId },
+      orderBy: { createdAt: "asc" }
+    });
+    return {
+      success: true,
+      data: keys.map((key) => toSafeApiKey(key))
+    };
+  });
+
+  app.post("/tenant/api-keys/rotate", {
+    preHandler: authenticateTenant
+  }, async (request, reply) => {
+    const auth = request.auth!;
+    if (auth.apiKeyId.startsWith("jwt:")) {
+      return reply.status(403).send({
+        success: false,
+        error: { code: "FORBIDDEN", message: "API key rotation requires an API key session" }
+      });
+    }
+    const body = z.object({
+      name: z.string().trim().max(200).optional(),
+      expiresAt: z.string().datetime().optional()
+    }).parse(request.body ?? {});
+    const created = generateApiKey(pepper);
+    const nextKey = await database.$transaction(async (transaction) => {
+      await transaction.apiKey.update({
+        where: { id: auth.apiKeyId },
+        data: { revokedAt: new Date() }
+      });
+      const key = await transaction.apiKey.create({
+        data: {
+          tenantId: auth.tenantId,
+          name: body.name ?? "rotated-key",
+          keyHash: created.hash,
+          prefix: created.prefix,
+          expiresAt: body.expiresAt ? new Date(body.expiresAt) : null
+        }
+      });
+      await transaction.auditLog.create({
+        data: {
+          actor: `tenant:${auth.tenantSlug}`,
+          action: "api_key.self_rotate",
+          targetType: "api_key",
+          targetId: key.id,
+          tenantId: auth.tenantId,
+          requestId: request.id,
+          details: { revokedKeyId: auth.apiKeyId, prefix: key.prefix }
+        }
+      });
+      return key;
+    });
+    return reply.status(201).send({
+      success: true,
+      data: {
+        ...toSafeApiKey(nextKey),
+        secret: created.secret
+      }
+    });
+  });
+
+  const matchAdminCredential = (supplied: string) => {
+    const credential = adminCredentials.find((entry) => secretsMatch(supplied, entry.key));
+    if (credential) {
+      return { role: credential.role, actor: credential.id };
+    }
+    if (adminApiKey && secretsMatch(supplied, adminApiKey)) {
+      return { role: "admin" as const, actor: "administrator" };
+    }
+    return null;
+  };
+
+  const buildSessionCookie = (value: string, maxAgeSeconds: number): string =>
+    `${ADMIN_SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSeconds}${env.NODE_ENV === "production" ? "; Secure" : ""}`;
+
   const authenticateAdmin = async (
     request: import("fastify").FastifyRequest,
     reply: import("fastify").FastifyReply
@@ -656,13 +840,67 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
 
     const header = request.headers["x-admin-key"];
     const supplied = Array.isArray(header) ? header[0] : header;
-    const credential = supplied
-      ? adminCredentials.find((entry) => secretsMatch(supplied, entry.key))
-      : undefined;
-    const legacyAdmin = supplied && adminApiKey
-      ? secretsMatch(supplied, adminApiKey)
-      : false;
-    if (!supplied || (!credential && !legacyAdmin)) {
+    if (supplied) {
+      const matched = matchAdminCredential(supplied);
+      if (matched) {
+        request.adminRole = matched.role;
+        request.adminActor = matched.actor;
+        return;
+      }
+    } else {
+      const cookieToken = readCookieValue(request.headers.cookie, ADMIN_SESSION_COOKIE);
+      const session = verifyAdminSession(cookieToken, adminSessionSecret);
+      if (session) {
+        request.adminRole = session.role;
+        request.adminActor = session.actor;
+        return;
+      }
+    }
+
+    let attempt: RateLimitResult;
+    try {
+      attempt = dependencies.redisConsume
+        ? await dependencies.redisConsume(
+            `nexus:admin:failed-auth:${request.ip}`,
+            adminFailureLimit,
+            adminFailureWindowMs / 1000
+          )
+        : consumeLocalAdminFailure(request.ip);
+    } catch (error) {
+      request.log.error({ err: error }, "Administrator authentication rate limiter failed");
+      return reply.status(503).send({
+        success: false,
+        error: { code: "SERVICE_UNAVAILABLE", message: "Administrator authentication is temporarily unavailable" }
+      });
+    }
+    if (!attempt.allowed) {
+      reply.header("Retry-After", String(attempt.resetSeconds));
+      return reply.status(429).send({
+        success: false,
+        error: { code: "RATE_LIMITED", message: "Too many failed administrator authentication attempts" }
+      });
+    }
+    return reply.status(supplied ? 403 : 401).send({
+      success: false,
+      error: {
+        code: supplied ? "FORBIDDEN" : "UNAUTHORIZED",
+        message: supplied ? "Invalid administrator key" : "Missing administrator key"
+      }
+    });
+  };
+
+  app.post("/admin/login", async (request, reply) => {
+    if (!adminApiKey && adminCredentials.length === 0) {
+      return reply.status(503).send({
+        success: false,
+        error: { code: "SERVICE_UNAVAILABLE", message: "Administrator authentication is not configured" }
+      });
+    }
+    const body = z.object({
+      key: z.string().min(1)
+    }).parse(request.body);
+    const matched = matchAdminCredential(body.key.trim());
+    if (!matched) {
       let attempt: RateLimitResult;
       try {
         attempt = dependencies.redisConsume
@@ -672,8 +910,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
               adminFailureWindowMs / 1000
             )
           : consumeLocalAdminFailure(request.ip);
-      } catch (error) {
-        request.log.error({ err: error }, "Administrator authentication rate limiter failed");
+      } catch {
         return reply.status(503).send({
           success: false,
           error: { code: "SERVICE_UNAVAILABLE", message: "Administrator authentication is temporarily unavailable" }
@@ -686,17 +923,43 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
           error: { code: "RATE_LIMITED", message: "Too many failed administrator authentication attempts" }
         });
       }
-      return reply.status(supplied ? 403 : 401).send({
+      return reply.status(403).send({
         success: false,
-        error: {
-          code: supplied ? "FORBIDDEN" : "UNAUTHORIZED",
-          message: supplied ? "Invalid administrator key" : "Missing administrator key"
-        }
+        error: { code: "FORBIDDEN", message: "Invalid administrator key" }
       });
     }
-    request.adminRole = legacyAdmin ? "admin" : credential?.role;
-    request.adminActor = legacyAdmin ? "administrator" : credential?.id;
-  };
+    const token = signAdminSession(matched, adminSessionSecret, ADMIN_SESSION_TTL_SECONDS);
+    reply.header("Set-Cookie", buildSessionCookie(token, ADMIN_SESSION_TTL_SECONDS));
+    return {
+      success: true,
+      data: {
+        authenticated: true,
+        role: matched.role,
+        actor: matched.actor
+      }
+    };
+  });
+
+  app.post("/admin/logout", async (_request, reply) => {
+    reply.header("Set-Cookie", buildSessionCookie("", 0));
+    return { success: true, data: { authenticated: false } };
+  });
+
+  app.get("/admin/session", async (request) => {
+    const cookieToken = readCookieValue(request.headers.cookie, ADMIN_SESSION_COOKIE);
+    const session = verifyAdminSession(cookieToken, adminSessionSecret);
+    if (!session) {
+      return { success: true, data: { authenticated: false } };
+    }
+    return {
+      success: true,
+      data: {
+        authenticated: true,
+        role: session.role,
+        actor: session.actor
+      }
+    };
+  });
   const requireAdminPermission = (
     permission: "read" | "configure" | "admin"
   ) => async (
@@ -756,9 +1019,13 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
 
   app.get("/admin/status", {
     preHandler: requireAdminPermission("read")
-  }, async () => ({
+  }, async (request) => ({
     success: true,
-    data: { authenticated: true }
+    data: {
+      authenticated: true,
+      role: request.adminRole ?? "viewer",
+      actor: request.adminActor ?? "administrator"
+    }
   }));
 
   app.get("/admin/audit-logs", {
@@ -998,40 +1265,21 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
         error: { code: "NOT_FOUND", message: "Tenant not found" }
       });
     }
+    const fromDate = query.from ? new Date(query.from) : undefined;
+    const toDate = query.to ? new Date(query.to) : undefined;
     const logs = await database.requestLog.findMany({
       where: {
         tenantId: tenant.id,
         createdAt: {
-          ...(query.from ? { gte: new Date(query.from) } : {}),
-          ...(query.to ? { lte: new Date(query.to) } : {})
+          ...(fromDate ? { gte: fromDate } : {}),
+          ...(toDate ? { lte: toDate } : {})
         }
       },
       orderBy: { createdAt: "desc" }
     });
-    const latencies = logs.map((log) => log.latencyMs).sort((a, b) => a - b);
-    const p95Index = latencies.length === 0 ? -1 : Math.ceil(latencies.length * 0.95) - 1;
-    const statusDistribution: Record<string, number> = {};
-    const methodDistribution: Record<string, number> = {};
-    const routeDistribution: Record<string, number> = {};
-    for (const log of logs) {
-      statusDistribution[String(log.statusCode)] = (statusDistribution[String(log.statusCode)] ?? 0) + 1;
-      methodDistribution[log.method] = (methodDistribution[log.method] ?? 0) + 1;
-      routeDistribution[log.route] = (routeDistribution[log.route] ?? 0) + 1;
-    }
     return {
       success: true,
-      data: {
-        total: logs.length,
-        successful: logs.filter((log) => log.statusCode >= 200 && log.statusCode < 400).length,
-        failed: logs.filter((log) => log.statusCode >= 400).length,
-        averageLatencyMs: latencies.length
-          ? latencies.reduce((sum, value) => sum + value, 0) / latencies.length
-          : 0,
-        p95LatencyMs: p95Index >= 0 ? latencies[p95Index] : 0,
-        statusDistribution,
-        methodDistribution,
-        routeDistribution
-      }
+      data: buildAnalyticsSummary(logs, fromDate, toDate)
     };
   });
 
@@ -1092,8 +1340,13 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       upstreamId: z.string().min(1)
     }).parse(request.params);
     const body = z.object({
-      weight: z.number().int().positive().max(100)
-    }).strict().parse(request.body);
+      name: z.string().trim().min(1).max(200).optional(),
+      baseUrl: z.string().url().optional(),
+      timeoutMs: z.number().int().positive().max(120000).optional(),
+      weight: z.number().int().positive().max(100).optional(),
+      healthCheckPath: z.string().regex(/^\/[A-Za-z0-9._~/-]*$/).optional(),
+      healthy: z.boolean().optional()
+    }).strict().refine((value) => Object.keys(value).length > 0, "At least one field is required").parse(request.body);
     const upstream = await database.upstreamService.findFirst({
       where: { id: params.upstreamId, tenantId: params.tenantId }
     });
@@ -1106,20 +1359,80 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     const updated = await database.$transaction(async (transaction) => {
       const result = await transaction.upstreamService.update({
         where: { id: upstream.id },
-        data: { weight: body.weight }
+        data: body
       });
       await recordAdminAudit(
         transaction,
         request,
-        "upstream.weight.update",
+        Object.keys(body).length === 1 && body.weight !== undefined
+          ? "upstream.weight.update"
+          : "upstream.update",
         "upstream",
         result.id,
         result.tenantId,
-        { previousWeight: upstream.weight, weight: result.weight }
+        {
+          ...(body.weight !== undefined ? { previousWeight: upstream.weight, weight: result.weight } : {}),
+          ...(body.name !== undefined ? { name: result.name } : {}),
+          ...(body.healthy !== undefined ? { healthy: result.healthy } : {})
+        }
       );
       return result;
     });
     return { success: true, data: updated };
+  });
+
+  app.delete("/admin/tenants/:tenantId/upstreams/:upstreamId", {
+    preHandler: requireAdminPermission("configure")
+  }, async (request, reply) => {
+    const params = z.object({
+      tenantId: z.string().min(1),
+      upstreamId: z.string().min(1)
+    }).parse(request.params);
+    const upstream = await database.upstreamService.findFirst({
+      where: { id: params.upstreamId, tenantId: params.tenantId }
+    });
+    if (!upstream) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Upstream not found" }
+      });
+    }
+    await database.$transaction(async (transaction) => {
+      const routes = await transaction.gatewayRoute.findMany({
+        where: { tenantId: params.tenantId }
+      });
+      for (const route of routes) {
+        if (
+          route.upstreamIds.includes(upstream.id) ||
+          route.upstreamId === upstream.id ||
+          route.activeUpstreamId === upstream.id
+        ) {
+          const nextIds = route.upstreamIds.filter((id) => id !== upstream.id);
+          await transaction.gatewayRoute.update({
+            where: { id: route.id },
+            data: {
+              upstreamIds: nextIds,
+              upstreamId: route.upstreamId === upstream.id ? (nextIds[0] ?? null) : route.upstreamId,
+              activeUpstreamId:
+                route.activeUpstreamId === upstream.id
+                  ? (nextIds[0] ?? null)
+                  : route.activeUpstreamId
+            }
+          });
+        }
+      }
+      await transaction.upstreamService.delete({ where: { id: upstream.id } });
+      await recordAdminAudit(
+        transaction,
+        request,
+        "upstream.delete",
+        "upstream",
+        upstream.id,
+        upstream.tenantId,
+        { name: upstream.name }
+      );
+    });
+    return { success: true, data: { deleted: true, id: upstream.id } };
   });
 
   app.get("/admin/tenants/:tenantId/upstreams", {
@@ -1237,7 +1550,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     const params = z.object({ tenantId: z.string().min(1) }).parse(request.params);
     const body = z.object({
       name: z.string().trim().min(1).max(200),
-      publicPath: z.string().trim().regex(/^\/[A-Za-z0-9._~/-]*$/),
+      publicPath: z.string().trim().refine(isValidRoutePath, "Path must start with / and may end with /*"),
       methods: z.array(z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])).min(1),
       balancingStrategy: z.enum([
         "ROUND_ROBIN",
@@ -1372,6 +1685,177 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     return { success: true, data: updated };
   });
 
+  app.patch("/admin/tenants/:tenantId/routes/:routeId", {
+    preHandler: requireAdminPermission("configure")
+  }, async (request, reply) => {
+    const params = z.object({
+      tenantId: z.string().min(1),
+      routeId: z.string().min(1)
+    }).parse(request.params);
+    const body = z.object({
+      name: z.string().trim().min(1).max(200).optional(),
+      publicPath: z.string().trim().refine(isValidRoutePath, "Path must start with / and may end with /*").optional(),
+      methods: z.array(z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"])).min(1).optional(),
+      balancingStrategy: z.enum([
+        "ROUND_ROBIN",
+        "WEIGHTED_ROUND_ROBIN",
+        "CANARY",
+        "BLUE_GREEN",
+        "LEAST_CONNECTIONS",
+        "STICKY_SESSION"
+      ]).optional(),
+      retryCount: z.number().int().min(0).max(5).optional(),
+      requireRequestSignature: z.boolean().optional(),
+      responseTransform: ResponseTransformSchema.nullable().optional(),
+      cacheTtlSeconds: z.number().int().min(0).max(3600).optional(),
+      allowedIps: z.array(z.string().refine(isIpNetwork, "Expected an IP address or CIDR")).optional(),
+      deniedIps: z.array(z.string().refine(isIpNetwork, "Expected an IP address or CIDR")).optional(),
+      upstreamIds: z.array(z.string().min(1)).optional(),
+      active: z.boolean().optional()
+    }).strict().refine((value) => Object.keys(value).length > 0, "At least one field is required").parse(request.body);
+    const route = await database.gatewayRoute.findFirst({
+      where: { id: params.routeId, tenantId: params.tenantId }
+    });
+    if (!route) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Route not found" }
+      });
+    }
+    const nextUpstreamIds = body.upstreamIds ? [...new Set(body.upstreamIds)] : undefined;
+    if (nextUpstreamIds?.length) {
+      const found = await database.upstreamService.findMany({
+        where: { tenantId: params.tenantId, id: { in: nextUpstreamIds } }
+      });
+      if (found.length !== nextUpstreamIds.length) {
+        return reply.status(404).send({
+          success: false,
+          error: { code: "NOT_FOUND", message: "Upstream not found" }
+        });
+      }
+    }
+    const effectiveStrategy = body.balancingStrategy ?? route.balancingStrategy;
+    const effectiveUpstreamIds = nextUpstreamIds ?? route.upstreamIds;
+    if (effectiveStrategy === "BLUE_GREEN" && effectiveUpstreamIds.length < 2) {
+      return reply.status(400).send({
+        success: false,
+        error: { code: "VALIDATION_ERROR", message: "Blue-green routes require at least two upstreams" }
+      });
+    }
+    const updated = await database.$transaction(async (transaction) => {
+      const result = await transaction.gatewayRoute.update({
+        where: { id: route.id },
+        data: {
+          ...(body.name !== undefined ? { name: body.name } : {}),
+          ...(body.publicPath !== undefined ? { publicPath: body.publicPath } : {}),
+          ...(body.methods !== undefined ? { methods: body.methods } : {}),
+          ...(body.balancingStrategy !== undefined ? { balancingStrategy: body.balancingStrategy } : {}),
+          ...(body.retryCount !== undefined ? { retryCount: body.retryCount } : {}),
+          ...(body.requireRequestSignature !== undefined ? { requireRequestSignature: body.requireRequestSignature } : {}),
+          ...(body.cacheTtlSeconds !== undefined ? { cacheTtlSeconds: body.cacheTtlSeconds } : {}),
+          ...(body.allowedIps !== undefined ? { allowedIps: body.allowedIps } : {}),
+          ...(body.deniedIps !== undefined ? { deniedIps: body.deniedIps } : {}),
+          ...(body.active !== undefined ? { active: body.active } : {}),
+          ...(body.responseTransform !== undefined
+            ? { responseTransform: body.responseTransform === null ? Prisma.DbNull : body.responseTransform }
+            : {}),
+          ...(nextUpstreamIds !== undefined
+            ? {
+                upstreamIds: nextUpstreamIds,
+                upstreamId: nextUpstreamIds[0] ?? null,
+                activeUpstreamId:
+                  route.activeUpstreamId && nextUpstreamIds.includes(route.activeUpstreamId)
+                    ? route.activeUpstreamId
+                    : (nextUpstreamIds[0] ?? null)
+              }
+            : {})
+        }
+      });
+      await recordAdminAudit(
+        transaction,
+        request,
+        "route.update",
+        "route",
+        result.id,
+        result.tenantId,
+        {
+          publicPath: result.publicPath,
+          active: result.active
+        }
+      );
+      return result;
+    });
+    return { success: true, data: updated };
+  });
+
+  app.delete("/admin/tenants/:tenantId/routes/:routeId", {
+    preHandler: requireAdminPermission("configure")
+  }, async (request, reply) => {
+    const params = z.object({
+      tenantId: z.string().min(1),
+      routeId: z.string().min(1)
+    }).parse(request.params);
+    const route = await database.gatewayRoute.findFirst({
+      where: { id: params.routeId, tenantId: params.tenantId }
+    });
+    if (!route) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Route not found" }
+      });
+    }
+    await database.$transaction(async (transaction) => {
+      await transaction.gatewayRoute.delete({ where: { id: route.id } });
+      await recordAdminAudit(
+        transaction,
+        request,
+        "route.delete",
+        "route",
+        route.id,
+        route.tenantId,
+        { name: route.name, publicPath: route.publicPath }
+      );
+    });
+    if (dependencies.cacheDeleteByPrefix) {
+      await dependencies.cacheDeleteByPrefix(responseCachePrefix(route.tenantId, route.publicPath)).catch(() => undefined);
+    }
+    return { success: true, data: { deleted: true, id: route.id } };
+  });
+
+  app.post("/admin/tenants/:tenantId/routes/:routeId/cache/purge", {
+    preHandler: requireAdminPermission("configure")
+  }, async (request, reply) => {
+    const params = z.object({
+      tenantId: z.string().min(1),
+      routeId: z.string().min(1)
+    }).parse(request.params);
+    const route = await database.gatewayRoute.findFirst({
+      where: { id: params.routeId, tenantId: params.tenantId }
+    });
+    if (!route) {
+      return reply.status(404).send({
+        success: false,
+        error: { code: "NOT_FOUND", message: "Route not found" }
+      });
+    }
+    if (!dependencies.cacheDeleteByPrefix) {
+      return reply.status(503).send({
+        success: false,
+        error: { code: "SERVICE_UNAVAILABLE", message: "Cache purge is not configured" }
+      });
+    }
+    const deleted = await dependencies.cacheDeleteByPrefix(
+      responseCachePrefix(route.tenantId, route.publicPath)
+    );
+    await database.auditLog.create({
+      data: adminAuditData(request, "route.cache.purge", "route", route.id, route.tenantId, {
+        publicPath: route.publicPath,
+        deletedEntries: deleted
+      })
+    });
+    return { success: true, data: { purged: deleted, routeId: route.id } };
+  });
+
   app.all("/*", async (request, reply) => {
     const header = request.headers["x-api-key"];
     const secret = Array.isArray(header) ? header[0] : header;
@@ -1457,16 +1941,18 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
     } | null = null;
     try {
       const publicPath = request.url.split("?")[0];
-      route = dependencies.routeLookup
-        ? await dependencies.routeLookup(request.auth.tenantId, publicPath)
-        : await database.gatewayRoute.findFirst({
-            where: {
-              tenantId: request.auth.tenantId,
-              publicPath,
-              active: true
-            },
-            include: { upstream: true }
-          });
+      if (dependencies.routeLookup) {
+        route = await dependencies.routeLookup(request.auth.tenantId, publicPath);
+      } else {
+        const tenantRoutes = await database.gatewayRoute.findMany({
+          where: {
+            tenantId: request.auth.tenantId,
+            active: true
+          },
+          include: { upstream: true }
+        });
+        route = selectMatchingRoute(tenantRoutes, publicPath) ?? null;
+      }
     } catch {
       route = null;
     }
@@ -1520,6 +2006,7 @@ export function createApp(dependencies: AppDependencies = {}): FastifyInstance {
       }
       cacheKey = responseCacheKey(
         request.auth.tenantId,
+        route.publicPath,
         request.auth.apiKeyId,
         request,
         responseTransform

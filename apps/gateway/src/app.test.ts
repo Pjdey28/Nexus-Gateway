@@ -1298,4 +1298,93 @@ describe("gateway HTTP integration", () => {
       });
     }
   }, 15000);
+
+  it("supports HttpOnly cookie sessions for admin login, role status, and logout", async () => {
+    const app = createApp({
+      adminCredentials: [
+        { id: "viewer-user", key: "viewer-session-key-123456", role: "viewer" }
+      ],
+      adminSessionSecret: "test-cookie-secret-0123456789012345"
+    });
+    const login = await app.inject({
+      method: "POST",
+      url: "/admin/login",
+      payload: { key: "viewer-session-key-123456" }
+    });
+    expect(login.statusCode).toBe(200);
+    expect(login.json().data).toEqual({
+      authenticated: true,
+      role: "viewer",
+      actor: "viewer-user"
+    });
+    const setCookie = String(login.headers["set-cookie"]);
+    expect(setCookie).toContain("HttpOnly");
+    const cookie = setCookie.split(";")[0];
+
+    const session = await app.inject({
+      method: "GET",
+      url: "/admin/session",
+      headers: { cookie }
+    });
+    expect(session.json().data).toEqual({
+      authenticated: true,
+      role: "viewer",
+      actor: "viewer-user"
+    });
+
+    const status = await app.inject({
+      method: "GET",
+      url: "/admin/status",
+      headers: { cookie }
+    });
+    expect(status.statusCode).toBe(200);
+    expect(status.json().data.role).toBe("viewer");
+
+    const forbidden = await app.inject({
+      method: "POST",
+      url: "/admin/tenants",
+      headers: { cookie },
+      payload: { name: "Blocked", slug: "blocked" }
+    });
+    expect(forbidden.statusCode).toBe(403);
+
+    const logout = await app.inject({
+      method: "POST",
+      url: "/admin/logout"
+    });
+    expect(logout.statusCode).toBe(200);
+    expect(String(logout.headers["set-cookie"])).toContain("Max-Age=0");
+    await app.close();
+  });
+
+  it("allows credentials on explicitly allowlisted CORS origins", async () => {
+    const app = createApp({ corsOrigins: ["https://console.example.com"] });
+    const response = await app.inject({
+      method: "OPTIONS",
+      url: "/admin/login",
+      headers: {
+        origin: "https://console.example.com",
+        "access-control-request-method": "POST",
+        "access-control-request-headers": "content-type"
+      }
+    });
+    expect(response.statusCode).toBe(204);
+    expect(response.headers["access-control-allow-credentials"]).toBe("true");
+    await app.close();
+  });
+
+  it("protects tenant self-service portal routes behind tenant authentication", async () => {
+    const app = createApp();
+    for (const url of [
+      "/tenant/routes",
+      "/tenant/analytics",
+      "/tenant/request-logs",
+      "/tenant/rate-limit",
+      "/tenant/api-keys"
+    ]) {
+      const response = await app.inject({ method: "GET", url });
+      expect(response.statusCode).toBe(401);
+    }
+    await app.close();
+  });
 });
