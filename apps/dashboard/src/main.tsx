@@ -886,24 +886,6 @@ function App() {
           onClick={() => setMobileNavOpen(false)}
         />
       )}
-      {page === "logs" && (
-        <GatewayLogsPage
-          tenant={selectedTenant}
-          logs={logs}
-          loading={logsLoading}
-          error={logsError}
-          onRefresh={() => void loadRequestLogs()}
-          onGoTenants={() => setPage("tenants")}
-        />
-      )}
-      {page === "rabbitmq" && (
-        <RabbitMQPage
-          status={rabbitMQ}
-          loading={rabbitLoading}
-          error={rabbitError}
-          onRefresh={() => void loadRabbitMQ()}
-        />
-      )}
 
       <div className="main-column">
         <header className="topbar">
@@ -1083,6 +1065,16 @@ function App() {
                   onGoTenants={() => setPage("tenants")}
                 />
               )}
+              {page === "logs" && (
+                <GatewayLogsPage
+                  tenant={selectedTenant}
+                  logs={logs}
+                  loading={logsLoading}
+                  error={logsError}
+                  onRefresh={() => void loadRequestLogs()}
+                  onGoTenants={() => setPage("tenants")}
+                />
+              )}
               {page === "guardrails" && (
                 <GuardrailsPage
                   tenant={selectedTenant}
@@ -1092,6 +1084,14 @@ function App() {
                   busy={busy}
                   onSave={saveRateLimit}
                   onGoTenants={() => setPage("tenants")}
+                />
+              )}
+              {page === "rabbitmq" && (
+                <RabbitMQPage
+                  status={rabbitMQ}
+                  loading={rabbitLoading}
+                  error={rabbitError}
+                  onRefresh={() => void loadRabbitMQ()}
                 />
               )}
               {page === "audit" && (
