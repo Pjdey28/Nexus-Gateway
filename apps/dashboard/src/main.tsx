@@ -799,6 +799,7 @@ function App() {
 
   async function revokeApiKey(id: string) {
     if (!activeTenantId) return;
+    if (!window.confirm("Revoke this API key? Requests using it will fail immediately.")) return;
     setBusy(true);
     try {
       await request(
@@ -871,6 +872,7 @@ function App() {
 
   async function deleteUpstream(upstreamId: string) {
     if (!activeTenantId) return;
+    if (!window.confirm("Delete this upstream? It will be removed from any routes referencing it.")) return;
     setBusy(true);
     try {
       await request(
@@ -934,6 +936,7 @@ function App() {
 
   async function deleteRoute(routeId: string) {
     if (!activeTenantId) return;
+    if (!window.confirm("Delete this route and purge its cached responses?")) return;
     setBusy(true);
     try {
       await request(
@@ -1103,10 +1106,6 @@ function App() {
               </strong>
               <span>{gatewayEndpoint}</span>
             </div>
-          </div>
-          <div className="sidebar-footer">
-            <span>nexus-gateway</span>
-            <span>v1.0</span>
           </div>
         </div>
       </aside>
@@ -1380,10 +1379,6 @@ function App() {
             </>
           )}
 
-          <footer className="content-footer">
-            <span>Nexus Gateway control plane</span>
-            <span>Admin sessions use HttpOnly signed cookies</span>
-          </footer>
         </main>
       </div>
 
@@ -1430,11 +1425,11 @@ function ConnectionPanel({
             API consumer
           </button>
         </div>
-        <h2>{authMode === "admin" ? "Sign in to control plane" : "Open tenant self-service portal"}</h2>
+        <h2>{authMode === "admin" ? "Administrator sign-in" : "Tenant portal sign-in"}</h2>
         <p>
           {authMode === "admin"
-            ? "Uses a signed HttpOnly session cookie so reloading keeps you signed in without exposing credentials to JavaScript."
-            : "Sign in with your tenant API key to inspect your routes, traffic trends, logs, and rotate your key."}
+            ? "Sign in with ADMIN_API_KEY or a role-scoped key from ADMIN_CREDENTIALS."
+            : "Sign in with your tenant API key to view routes, usage, and rotate credentials."}
         </p>
         <form onSubmit={onConnect} className="connect-form">
           <label htmlFor="admin-key">{authMode === "admin" ? "x-admin-key" : "x-api-key"}</label>
@@ -1461,7 +1456,7 @@ function ConnectionPanel({
               </>
             ) : (
               <>
-                {authMode === "admin" ? "Open control plane" : "Open tenant portal"}
+                {authMode === "admin" ? "Sign in" : "Open portal"}
                 <ArrowUpRight size={15} />
               </>
             )}
