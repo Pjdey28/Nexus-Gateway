@@ -13,9 +13,23 @@ const allowedHeaders = new Set([
   "authorization",
   "content-type",
   "traceparent",
+  "tracestate",
   "x-api-key",
-  "x-admin-key"
+  "x-admin-key",
+  "x-correlation-id",
+  "x-request-id",
+  "x-nexus-timestamp",
+  "x-nexus-signature"
 ]);
+const exposedHeaders = [
+  "retry-after",
+  "x-correlation-id",
+  "x-nexus-cache",
+  "x-ratelimit-limit",
+  "x-ratelimit-remaining",
+  "x-ratelimit-reset",
+  "x-request-id"
+];
 
 export function corsPlugin(app: FastifyInstance, origins: string[]): void {
   app.addHook("onRequest", async (request, reply) => {
@@ -39,6 +53,7 @@ export function corsPlugin(app: FastifyInstance, origins: string[]): void {
     }
 
     reply.header("Access-Control-Allow-Origin", origin);
+    reply.header("Access-Control-Expose-Headers", exposedHeaders.join(", "));
     if (!isPreflight) {
       return;
     }

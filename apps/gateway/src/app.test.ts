@@ -17,10 +17,24 @@ describe("gateway HTTP integration", () => {
       url: "/health",
       headers: {
         origin: "https://console.example.com",
-        "access-control-request-method": "GET"
+        "access-control-request-method": "GET",
+        "access-control-request-headers": "x-correlation-id, x-nexus-timestamp, x-nexus-signature, tracestate"
       }
     });
+    expect(allowed.statusCode).toBe(204);
     expect(allowed.headers["access-control-allow-origin"]).toBe("https://console.example.com");
+    expect(allowed.headers["access-control-expose-headers"]).toContain("x-correlation-id");
+
+    const blockedHeader = await app.inject({
+      method: "OPTIONS",
+      url: "/health",
+      headers: {
+        origin: "https://console.example.com",
+        "access-control-request-method": "GET",
+        "access-control-request-headers": "x-unapproved-header"
+      }
+    });
+    expect(blockedHeader.statusCode).toBe(403);
 
     const blocked = await app.inject({
       method: "OPTIONS",
