@@ -6,13 +6,11 @@ import {
   ArrowUpRight,
   BarChart3,
   Check,
-  ChevronDown,
   CircleHelp,
   ClipboardList,
   Clock3,
   Copy,
   FileText,
-  Gauge,
   KeyRound,
   LayoutDashboard,
   LoaderCircle,
@@ -28,7 +26,6 @@ import {
   ShieldCheck,
   Users,
   X,
-  Zap,
 } from "lucide-react";
 import { gatewayApiUrl } from "./dashboard.js";
 import "./styles.css";
@@ -183,71 +180,78 @@ interface ApiEnvelope<T> {
   error?: { code?: string; message?: string };
 }
 
-const navigation: { id: Page; label: string; icon: typeof LayoutDashboard }[] = [
-  { id: "overview", label: "Overview", icon: LayoutDashboard },
-  { id: "tenants", label: "Tenants", icon: Users },
-  { id: "keys", label: "API keys", icon: KeyRound },
-  { id: "routing", label: "Routing", icon: RouteIcon },
-  { id: "analytics", label: "Analytics", icon: BarChart3 },
-  { id: "logs", label: "Gateway logs", icon: FileText },
-  { id: "guardrails", label: "Limits & resilience", icon: Shield },
-  { id: "rabbitmq", label: "RabbitMQ", icon: Activity },
-  { id: "audit", label: "Audit log", icon: ClipboardList },
+interface NavGroup {
+  label: string;
+  items: { id: Page; label: string; icon: typeof LayoutDashboard }[];
+}
+
+const navGroups: NavGroup[] = [
+  {
+    label: "Monitor",
+    items: [
+      { id: "overview", label: "Overview", icon: LayoutDashboard },
+      { id: "analytics", label: "Analytics", icon: BarChart3 },
+      { id: "logs", label: "Gateway logs", icon: FileText },
+      { id: "rabbitmq", label: "RabbitMQ", icon: Activity },
+    ],
+  },
+  {
+    label: "Traffic",
+    items: [
+      { id: "routing", label: "Upstreams & routes", icon: RouteIcon },
+      { id: "guardrails", label: "Limits & circuits", icon: Shield },
+    ],
+  },
+  {
+    label: "Access",
+    items: [
+      { id: "tenants", label: "Tenants", icon: Users },
+      { id: "keys", label: "API keys", icon: KeyRound },
+      { id: "audit", label: "Audit log", icon: ClipboardList },
+    ],
+  },
 ];
 
-const pageCopy: Record<Page, { eyebrow: string; title: string; description: string }> = {
+const pageCopy: Record<Page, { title: string; description: string }> = {
   overview: {
-    eyebrow: "Operations",
-    title: "Gateway overview",
-    description:
-      "A live read on request flow, service health, and the routes in front of your APIs.",
+    title: "Overview",
+    description: "Process-level telemetry, dependency readiness, and recent tenant requests.",
   },
   tenants: {
-    eyebrow: "Workspace",
     title: "Tenants",
-    description: "Keep customer environments distinct and manage them from one place.",
+    description: "Create and switch between isolated customer environments.",
   },
   keys: {
-    eyebrow: "Access",
     title: "API keys",
-    description:
-      "Issue tenant credentials, check activity, and revoke access when it is no longer needed.",
+    description: "Issue, verify, and revoke hashed tenant credentials.",
   },
   routing: {
-    eyebrow: "Traffic",
     title: "Upstreams & routes",
-    description:
-      "Connect services, define public paths, and distribute requests across healthy targets.",
+    description: "Register origin targets, configure traffic policies, and publish public paths.",
   },
   analytics: {
-    eyebrow: "Observability",
-    title: "Request analytics",
-    description: "Review persisted tenant traffic and inspect the latest request outcomes.",
+    title: "Traffic analytics",
+    description: "Persisted request distributions, latency percentiles, and outcomes per tenant.",
   },
   logs: {
-    eyebrow: "Observability",
     title: "Gateway logs",
-    description: "Inspect recent persisted request outcomes and filter failures in real time.",
+    description: "Search recent persisted requests and isolate 4xx/5xx failures.",
   },
   guardrails: {
-    eyebrow: "Reliability",
-    title: "Limits & resilience",
-    description:
-      "Set a tenant request budget and see the circuit-breaker posture of each upstream.",
+    title: "Limits & circuits",
+    description: "Configure tenant request budgets and inspect circuit-breaker states.",
   },
   rabbitmq: {
-    eyebrow: "Background processing",
-    title: "RabbitMQ operations",
-    description: "Inspect durable event queues, worker activity, retries, and dead-letter backlog.",
+    title: "RabbitMQ",
+    description: "Broker connection, queue depth, retries, dead letters, and outbox backlog.",
   },
   audit: {
-    eyebrow: "Security",
-    title: "Administrator audit log",
-    description: "Review recent management changes and trace them back to their request context.",
+    title: "Audit log",
+    description: "Recorded administrative mutations linked by actor and request ID.",
   },
 };
 
-const gatewayEndpoint = import.meta.env.VITE_API_URL?.trim() || "Vite /api proxy";
+const gatewayEndpoint = import.meta.env.VITE_API_URL?.trim() || "/api (Vite proxy)";
 
 function storedTenants(): Tenant[] {
   try {
@@ -303,6 +307,19 @@ function initials(name: string): string {
     .map((part) => part[0] ?? "")
     .join("")
     .toUpperCase();
+}
+
+function BrandMark() {
+  return (
+    <div className="brand-mark" aria-hidden="true">
+      <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+        <path d="M2.5 8H7.5L11.5 4M7.5 8L11.5 12" stroke="#F6F6F3" strokeWidth="1.5" strokeLinecap="square" />
+        <rect x="1.5" y="6.5" width="3" height="3" fill="#F6F6F3" />
+        <rect x="11" y="2.5" width="3" height="3" fill="#D9480F" />
+        <rect x="11" y="10.5" width="3" height="3" fill="#F6F6F3" />
+      </svg>
+    </div>
+  );
 }
 
 function App() {
@@ -379,7 +396,9 @@ function App() {
     try {
       setRabbitMQ(await request<RabbitMQStatus>("/admin/rabbitmq", adminKey));
     } catch (error) {
-      setRabbitError(error instanceof Error ? error.message : "RabbitMQ metrics could not be loaded.");
+      setRabbitError(
+        error instanceof Error ? error.message : "RabbitMQ metrics could not be loaded.",
+      );
     } finally {
       setRabbitLoading(false);
     }
@@ -390,10 +409,12 @@ function App() {
     setLogsLoading(true);
     setLogsError("");
     try {
-      setLogs(await request<RequestLog[]>(
-        `/admin/tenants/${encodeURIComponent(activeTenantId)}/request-logs`,
-        adminKey,
-      ));
+      setLogs(
+        await request<RequestLog[]>(
+          `/admin/tenants/${encodeURIComponent(activeTenantId)}/request-logs`,
+          adminKey,
+        ),
+      );
     } catch (error) {
       setLogsError(error instanceof Error ? error.message : "Gateway logs could not be loaded.");
     } finally {
@@ -428,8 +449,8 @@ function App() {
       } catch {
         setNotice({
           tone: "warning",
-          title: "Live metrics are temporarily unavailable",
-          detail: "The dashboard will retry automatically.",
+          title: "Live metrics paused",
+          detail: "Retrying automatically.",
         });
       }
     };
@@ -452,15 +473,11 @@ function App() {
         setTenantList(nextTenants);
         window.localStorage.setItem("nexus-dashboard-tenants", JSON.stringify(nextTenants));
         if (tenantId) await loadTenant(tenantId, key);
-        setNotice({
-          tone: "good",
-          title: "Workspace refreshed",
-          detail: "Latest gateway data is loaded.",
-        });
+        setNotice({ tone: "good", title: "Refreshed", detail: "Latest gateway state loaded." });
       } catch (error) {
         setNotice({
           tone: "bad",
-          title: "Could not refresh",
+          title: "Refresh failed",
           detail: error instanceof Error ? error.message : "The gateway request failed.",
         });
       } finally {
@@ -501,7 +518,7 @@ function App() {
       void loadTenant(activeTenantId).catch((error: unknown) => {
         setNotice({
           tone: "bad",
-          title: "Tenant could not be loaded",
+          title: "Tenant load failed",
           detail: error instanceof Error ? error.message : "The tenant request failed.",
         });
       });
@@ -529,7 +546,7 @@ function App() {
       setMetrics(nextMetrics);
       updateTenantList(nextTenants);
       setKeyInput("");
-      setNotice({ tone: "good", title: "Connected to Nexus Gateway" });
+      setNotice({ tone: "good", title: "Connected", detail: "Admin session active in memory." });
     } catch (error) {
       setNotice({
         tone: "bad",
@@ -561,15 +578,11 @@ function App() {
       });
       updateTenantList([created, ...tenantList.filter((item) => item.id !== created.id)]);
       chooseTenant(created.id);
-      setNotice({
-        tone: "good",
-        title: "Tenant created",
-        detail: `${created.name} is ready to configure.`,
-      });
+      setNotice({ tone: "good", title: "Tenant created", detail: created.slug });
     } catch (error) {
       setNotice({
         tone: "bad",
-        title: "Tenant was not created",
+        title: "Tenant not created",
         detail: error instanceof Error ? error.message : undefined,
       });
     } finally {
@@ -588,15 +601,11 @@ function App() {
       );
       setNewKey(created);
       await loadTenant(activeTenantId);
-      setNotice({
-        tone: "good",
-        title: "API key issued",
-        detail: "Copy the secret now; it will not be shown again.",
-      });
+      setNotice({ tone: "good", title: "API key issued", detail: "Copy the secret once." });
     } catch (error) {
       setNotice({
         tone: "bad",
-        title: "API key was not created",
+        title: "API key not created",
         detail: error instanceof Error ? error.message : undefined,
       });
     } finally {
@@ -614,15 +623,11 @@ function App() {
         { method: "POST", body: "{}" },
       );
       await loadTenant(activeTenantId);
-      setNotice({
-        tone: "good",
-        title: "Key revoked",
-        detail: "The credential can no longer authenticate.",
-      });
+      setNotice({ tone: "good", title: "Key revoked" });
     } catch (error) {
       setNotice({
         tone: "bad",
-        title: "Key could not be revoked",
+        title: "Key not revoked",
         detail: error instanceof Error ? error.message : undefined,
       });
     } finally {
@@ -645,11 +650,11 @@ function App() {
         body: JSON.stringify(input),
       });
       await loadTenant(activeTenantId);
-      setNotice({ tone: "good", title: "Upstream connected", detail: input.name });
+      setNotice({ tone: "good", title: "Upstream registered", detail: input.name });
     } catch (error) {
       setNotice({
         tone: "bad",
-        title: "Upstream was not created",
+        title: "Upstream not registered",
         detail: error instanceof Error ? error.message : undefined,
       });
     } finally {
@@ -667,11 +672,11 @@ function App() {
         { method: "PATCH", body: JSON.stringify({ weight }) },
       );
       await loadTenant(activeTenantId);
-      setNotice({ tone: "good", title: "Canary weight updated", detail: `New relative weight: ${weight}.` });
+      setNotice({ tone: "good", title: "Weight updated", detail: `Relative weight: ${weight}` });
     } catch (error) {
       setNotice({
         tone: "bad",
-        title: "Canary weight was not updated",
+        title: "Weight not updated",
         detail: error instanceof Error ? error.message : undefined,
       });
     } finally {
@@ -689,11 +694,11 @@ function App() {
         { method: "PUT", body: JSON.stringify({ activeUpstreamId }) },
       );
       await loadTenant(activeTenantId);
-      setNotice({ tone: "good", title: "Blue-green traffic switched" });
+      setNotice({ tone: "good", title: "Active deployment switched" });
     } catch (error) {
       setNotice({
         tone: "bad",
-        title: "Blue-green traffic was not switched",
+        title: "Deployment switch failed",
         detail: error instanceof Error ? error.message : undefined,
       });
     } finally {
@@ -718,15 +723,11 @@ function App() {
         body: JSON.stringify(input),
       });
       await loadTenant(activeTenantId);
-      setNotice({
-        tone: "good",
-        title: "Route published",
-        detail: `${input.publicPath} is now configured.`,
-      });
+      setNotice({ tone: "good", title: "Route published", detail: input.publicPath });
     } catch (error) {
       setNotice({
         tone: "bad",
-        title: "Route was not created",
+        title: "Route not published",
         detail: error instanceof Error ? error.message : undefined,
       });
     } finally {
@@ -745,13 +746,13 @@ function App() {
       await loadTenant(activeTenantId);
       setNotice({
         tone: "good",
-        title: "Rate limit updated",
-        detail: `${input.requests} requests per ${input.windowSec} seconds.`,
+        title: "Rate limit saved",
+        detail: `${input.requests} req / ${input.windowSec}s`,
       });
     } catch (error) {
       setNotice({
         tone: "bad",
-        title: "Rate limit was not updated",
+        title: "Rate limit not saved",
         detail: error instanceof Error ? error.message : undefined,
       });
     } finally {
@@ -769,13 +770,13 @@ function App() {
       if (!response.ok || !result.success) throw apiError(result, response.status);
       setNotice({
         tone: "good",
-        title: "Tenant key is valid",
-        detail: `Authenticated as ${result.data.tenantSlug}.`,
+        title: "Key valid",
+        detail: `Tenant: ${result.data.tenantSlug}`,
       });
     } catch (error) {
       setNotice({
         tone: "bad",
-        title: "Tenant key check failed",
+        title: "Key invalid",
         detail: error instanceof Error ? error.message : undefined,
       });
     } finally {
@@ -799,82 +800,66 @@ function App() {
     setAuditLogs([]);
     setAuditNextCursor(null);
     setAuditError("");
-    setNotice({
-      tone: "neutral",
-      title: "Disconnected",
-      detail: "The administrator key was cleared from memory.",
-    });
+    setNotice({ tone: "neutral", title: "Disconnected", detail: "Admin key cleared." });
   }
 
   const tenantName =
-    selectedTenant?.name ?? (page === "audit" || page === "rabbitmq" ? "System-wide" : "Select a tenant");
+    selectedTenant?.name ?? (page === "audit" || page === "rabbitmq" ? "Global" : "None selected");
+  const activeKeyCount = keys.filter((key) => !key.revokedAt).length;
 
   return (
     <div className="app-shell">
       <aside className={`sidebar ${mobileNavOpen ? "sidebar-open" : ""}`}>
         <div className="brand">
-          <div className="brand-mark">
-            <span />
-            <span />
-            <span />
-            <span />
-          </div>
+          <BrandMark />
           <div className="brand-copy">
-            <strong>NEXUS</strong>
-            <span>GATEWAY CONTROL</span>
+            <strong>Nexus Gateway</strong>
+            <span>control plane</span>
           </div>
           <button
             className="icon-button mobile-close"
             onClick={() => setMobileNavOpen(false)}
             aria-label="Close navigation"
           >
-            <X size={18} />
+            <X size={16} />
           </button>
         </div>
 
-        <div className="workspace-label">WORKSPACE</div>
-        <div className="workspace-chip">
-          <div className="workspace-avatar">N</div>
-          <div className="workspace-copy">
-            <strong>Gateway workspace</strong>
-            <span>Local environment</span>
-          </div>
-          <ChevronDown size={15} />
-        </div>
-
         <nav className="primary-nav" aria-label="Main navigation">
-          <div className="nav-section-label">CONTROL PLANE</div>
-          {navigation.map(({ id, label, icon: Icon }) => (
-            <button
-              className={`nav-link ${page === id ? "nav-link-active" : ""}`}
-              key={id}
-              onClick={() => {
-                setPage(id);
-                setMobileNavOpen(false);
-              }}
-            >
-              <Icon size={17} strokeWidth={1.8} />
-              <span>{label}</span>
-              {id === "keys" && activeTenantId && keys.some((key) => !key.revokedAt) && (
-                <span className="nav-count">{keys.filter((key) => !key.revokedAt).length}</span>
-              )}
-            </button>
+          {navGroups.map((group) => (
+            <div className="nav-group" key={group.label}>
+              <div className="nav-group-label">{group.label}</div>
+              {group.items.map(({ id, label, icon: Icon }) => (
+                <button
+                  className={`nav-link ${page === id ? "nav-link-active" : ""}`}
+                  key={id}
+                  onClick={() => {
+                    setPage(id);
+                    setMobileNavOpen(false);
+                  }}
+                >
+                  <Icon size={15} strokeWidth={1.75} />
+                  <span>{label}</span>
+                  {id === "keys" && activeTenantId && activeKeyCount > 0 && (
+                    <span className="nav-count">{activeKeyCount}</span>
+                  )}
+                </button>
+              ))}
+            </div>
           ))}
         </nav>
 
         <div className="sidebar-bottom">
           <div className={`connection-card ${connected ? "connection-card-live" : ""}`}>
-            <div className="connection-indicator">
-              <span />
-            </div>
+            <span className="connection-led" />
             <div>
-              <strong>{connected ? "Gateway connected" : "Not connected"}</strong>
-              <span>{connected ? gatewayEndpoint : "Connect an administrator key"}</span>
+              <strong>{connected ? "Connected" : "Disconnected"}</strong>
+              <span>{gatewayEndpoint}</span>
             </div>
           </div>
           <div className="sidebar-footer">
-            <span>Gateway console</span>
-            <span className="version-tag">v1.0</span>
+            <span>nexus-gateway</span>
+            <span>v1.0</span>
           </div>
         </div>
       </aside>
@@ -895,46 +880,45 @@ function App() {
               onClick={() => setMobileNavOpen(true)}
               aria-label="Open navigation"
             >
-              <Menu size={19} />
+              <Menu size={17} />
             </button>
             <div className="breadcrumbs">
-              <span>Workspace</span>
+              <span>nexus</span>
               <span className="breadcrumb-separator">/</span>
               <strong>{copy.title}</strong>
             </div>
           </div>
           <div className="topbar-actions">
             <label className="tenant-switcher">
-              <Users size={15} />
+              <Users size={14} />
               <select
                 aria-label="Selected tenant"
                 value={activeTenantId}
                 onChange={(event) => chooseTenant(event.target.value)}
                 disabled={!connected}
               >
-                <option value="">All tenants</option>
+                <option value="">No tenant</option>
                 {tenantList.map((item) => (
                   <option value={item.id} key={item.id}>
                     {item.name}
                   </option>
                 ))}
               </select>
-              <ChevronDown size={14} />
             </label>
             <span className={`system-pill ${connected ? "system-pill-live" : ""}`}>
               <span className="system-dot" />
-              {connected ? "Systems operational" : "Offline"}
+              {connected ? "online" : "offline"}
             </span>
             {connected ? (
               <>
                 <button
-                  className="icon-button refresh-button"
+                  className="icon-button"
                   onClick={() => void refresh()}
                   disabled={busy}
                   aria-label="Refresh dashboard"
                   title="Refresh"
                 >
-                  <RefreshCw size={16} className={busy ? "spin" : ""} />
+                  <RefreshCw size={15} className={busy ? "spin" : ""} />
                 </button>
                 <button
                   className="icon-button"
@@ -942,15 +926,15 @@ function App() {
                   aria-label="Disconnect administrator key"
                   title="Disconnect"
                 >
-                  <LogOut size={16} />
+                  <LogOut size={15} />
                 </button>
               </>
             ) : (
               <button
-                className="button button-dark top-connect"
+                className="button button-dark button-small"
                 onClick={() => document.getElementById("admin-key")?.focus()}
               >
-                Connect <ArrowUpRight size={15} />
+                Connect
               </button>
             )}
           </div>
@@ -961,11 +945,11 @@ function App() {
             <div className={`notice notice-${notice.tone}`} role="status">
               <span className="notice-icon">
                 {notice.tone === "good" ? (
-                  <Check size={16} />
+                  <Check size={14} />
                 ) : notice.tone === "bad" ? (
-                  <AlertTriangle size={16} />
+                  <AlertTriangle size={14} />
                 ) : (
-                  <CircleHelp size={16} />
+                  <CircleHelp size={14} />
                 )}
               </span>
               <span className="notice-copy">
@@ -977,23 +961,19 @@ function App() {
                 aria-label="Dismiss message"
                 onClick={() => setNotice(null)}
               >
-                <X size={16} />
+                <X size={14} />
               </button>
             </div>
           )}
 
           <div className="page-heading">
             <div>
-              <div className="eyebrow">
-                <span className="eyebrow-rule" />
-                {copy.eyebrow}
-              </div>
               <h1>{copy.title}</h1>
               <p>{copy.description}</p>
             </div>
             {connected && (
               <div className="tenant-context">
-                <span className="tenant-context-label">CURRENT TENANT</span>
+                <span className="tenant-context-label">Scope</span>
                 <strong>{tenantName}</strong>
               </div>
             )}
@@ -1108,18 +1088,17 @@ function App() {
               )}
             </>
           )}
+
           <footer className="content-footer">
-            <span>
-              Nexus Gateway <span className="footer-divider">·</span> Operational console
-            </span>
-            <span>Admin credentials stay in this tab’s memory.</span>
+            <span>Nexus Gateway control plane</span>
+            <span>Credentials stay in tab memory only</span>
           </footer>
         </main>
       </div>
 
       {busy && (
         <div className="busy-indicator" aria-live="polite">
-          <LoaderCircle size={15} className="spin" /> Updating gateway…
+          <LoaderCircle size={13} className="spin" /> Updating gateway
         </div>
       )}
     </div>
@@ -1140,24 +1119,26 @@ function ConnectionPanel({
   return (
     <section className="connect-layout">
       <div className="connect-card">
-        <div className="connect-symbol">
-          <LockKeyhole size={21} />
+        <div className="connect-header">
+          <span className="connect-symbol">
+            <LockKeyhole size={16} />
+          </span>
+          <span className="connect-kicker">admin session</span>
         </div>
-        <div className="eyebrow">SECURE ADMIN SESSION</div>
-        <h2>Connect to your gateway</h2>
+        <h2>Authenticate with administrator key</h2>
         <p>
-          Use your administrator key to load tenant configuration and operational data. The key is
-          held only in this page’s memory.
+          Enter your gateway admin key to inspect tenants, routing policies, logs, and queue health.
+          The key is never written to browser storage.
         </p>
         <form onSubmit={onConnect} className="connect-form">
-          <label htmlFor="admin-key">Administrator key</label>
+          <label htmlFor="admin-key">x-admin-key</label>
           <div className="input-with-icon">
-            <KeyRound size={16} />
+            <KeyRound size={15} />
             <input
               id="admin-key"
               type="password"
               autoComplete="off"
-              placeholder="Paste key from your local .env"
+              placeholder="ADMIN_API_KEY from .env"
               value={keyInput}
               onChange={(event) => setKeyInput(event.target.value)}
               required
@@ -1166,37 +1147,82 @@ function ConnectionPanel({
           <button className="button button-primary button-wide" type="submit" disabled={connecting}>
             {connecting ? (
               <>
-                <LoaderCircle size={16} className="spin" /> Connecting…
+                <LoaderCircle size={15} className="spin" /> Connecting…
               </>
             ) : (
               <>
-                Connect securely <ArrowUpRight size={16} />
+                Open control plane <ArrowUpRight size={15} />
               </>
             )}
           </button>
         </form>
         <div className="connect-footnote">
-          <ShieldCheck size={15} /> Sent only to your local gateway through the development proxy.
+          <ShieldCheck size={14} /> Proxied directly to the configured gateway origin.
         </div>
       </div>
+
       <div className="connect-aside">
-        <div className="connect-aside-kicker">CONTROL PLANE / LOCAL</div>
-        <h3>
-          One clear view
-          <br />
-          of your traffic.
-        </h3>
-        <p>
-          Manage tenant access, route traffic, and understand service behavior without leaving the
-          control room.
-        </p>
+        <div>
+          <div className="connect-spec-title">Runtime specification</div>
+          <div className="connect-spec-list">
+            <div className="connect-spec-row">
+              <span>Authentication</span>
+              <code>API key · JWT/OIDC · HMAC</code>
+            </div>
+            <div className="connect-spec-row">
+              <span>Traffic strategies</span>
+              <code>RR · WRR · LC · Canary · B/G</code>
+            </div>
+            <div className="connect-spec-row">
+              <span>Resilience</span>
+              <code>Redis limits · Circuit breaker</code>
+            </div>
+            <div className="connect-spec-row">
+              <span>Event pipeline</span>
+              <code>Outbox · RabbitMQ · Worker</code>
+            </div>
+            <div className="connect-spec-row">
+              <span>Telemetry</span>
+              <code>OTel · Prometheus · Grafana</code>
+            </div>
+          </div>
+        </div>
         <div className="connect-aside-meta">
-          <span>
-            <span className="system-dot system-dot-muted" /> Gateway API base
-          </span>
+          <span>endpoint</span>
           <code>{gatewayEndpoint}</code>
         </div>
       </div>
+    </section>
+  );
+}
+
+function TelemetryStrip({
+  items,
+}: {
+  items: {
+    label: string;
+    value: string;
+    unit?: string;
+    detail: string;
+    tone?: "default" | "good" | "warn" | "bad";
+  }[];
+}) {
+  return (
+    <section className="telemetry-strip" aria-label="Key metrics">
+      {items.map((item) => (
+        <div className="telemetry-cell" key={item.label}>
+          <span className="telemetry-label">{item.label}</span>
+          <div className="telemetry-value-row">
+            <span
+              className={`telemetry-value ${item.tone && item.tone !== "default" ? `telemetry-value-${item.tone}` : ""}`}
+            >
+              {item.value}
+            </span>
+            {item.unit && <span className="telemetry-unit">{item.unit}</span>}
+          </div>
+          <span className="telemetry-detail">{item.detail}</span>
+        </div>
+      ))}
     </section>
   );
 }
@@ -1205,17 +1231,19 @@ function Panel({
   title,
   subtitle,
   action,
+  flush = false,
+  footnote,
   children,
-  className = "",
 }: {
   title: string;
   subtitle?: string;
   action?: ReactNode;
+  flush?: boolean;
+  footnote?: ReactNode;
   children: ReactNode;
-  className?: string;
 }) {
   return (
-    <section className={`panel ${className}`}>
+    <section className="panel">
       <div className="panel-heading">
         <div>
           <h2>{title}</h2>
@@ -1223,36 +1251,9 @@ function Panel({
         </div>
         {action}
       </div>
-      {children}
+      <div className={flush ? "panel-body-flush" : "panel-body"}>{children}</div>
+      {footnote && <div className="panel-footnote">{footnote}</div>}
     </section>
-  );
-}
-
-function MetricCard({
-  label,
-  value,
-  detail,
-  icon: Icon,
-  tone = "blue",
-}: {
-  label: string;
-  value: string;
-  detail: string;
-  icon: typeof Activity;
-  tone?: "blue" | "green" | "amber" | "slate";
-}) {
-  return (
-    <article className="metric-card">
-      <div className="metric-topline">
-        <span>{label}</span>
-        <span className={`metric-icon metric-icon-${tone}`}>
-          <Icon size={17} />
-        </span>
-      </div>
-      <div className="metric-value">{value}</div>
-      <div className="metric-detail">{detail}</div>
-      <div className={`metric-accent metric-accent-${tone}`} />
-    </article>
   );
 }
 
@@ -1280,9 +1281,9 @@ function OverviewPage({
   const successRate = metrics?.total ? Math.round((metrics.successful / metrics.total) * 100) : 100;
   const byRoute = Object.entries(metrics?.byRoute ?? {})
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 5);
+    .slice(0, 6);
   const maxRouteCount = Math.max(1, ...byRoute.map(([, count]) => count));
-  const recentLogs = logs.slice(0, 5);
+  const recentLogs = logs.slice(0, 6);
   const dependencies = [
     { label: "PostgreSQL", value: readiness?.database ?? "unknown" },
     { label: "Redis", value: readiness?.redis ?? "unknown" },
@@ -1291,56 +1292,57 @@ function OverviewPage({
 
   return (
     <>
-      <div className="metric-grid">
-        <MetricCard
-          label="Requests handled"
-          value={compactNumber(metrics?.total ?? 0)}
-          detail="Since gateway process started"
-          icon={Activity}
-          tone="blue"
-        />
-        <MetricCard
-          label="Success rate"
-          value={`${successRate}%`}
-          detail={`${compactNumber(metrics?.successful ?? 0)} successful responses`}
-          icon={ArrowUpRight}
-          tone="green"
-        />
-        <MetricCard
-          label="P95 latency"
-          value={`${(metrics?.p95LatencyMs ?? 0).toFixed(0)} ms`}
-          detail={`Avg. ${(metrics?.averageLatencyMs ?? 0).toFixed(1)} ms`}
-          icon={Gauge}
-          tone="amber"
-        />
-        <MetricCard
-          label="Upstream failures"
-          value={compactNumber(metrics?.upstreamFailures ?? 0)}
-          detail={`${metrics?.rateLimitRejections ?? 0} rate-limit rejections`}
-          icon={AlertTriangle}
-          tone="slate"
-        />
-      </div>
+      <TelemetryStrip
+        items={[
+          {
+            label: "Requests handled",
+            value: compactNumber(metrics?.total ?? 0),
+            detail: "Current process lifetime",
+          },
+          {
+            label: "Success rate",
+            value: String(successRate),
+            unit: "%",
+            detail: `${compactNumber(metrics?.successful ?? 0)} ok · ${compactNumber(metrics?.failed ?? 0)} failed`,
+            tone: successRate >= 98 ? "good" : successRate >= 90 ? "warn" : "bad",
+          },
+          {
+            label: "P95 latency",
+            value: (metrics?.p95LatencyMs ?? 0).toFixed(0),
+            unit: "ms",
+            detail: `Mean ${(metrics?.averageLatencyMs ?? 0).toFixed(1)} ms`,
+          },
+          {
+            label: "Upstream errors",
+            value: compactNumber(metrics?.upstreamFailures ?? 0),
+            detail: `${metrics?.rateLimitRejections ?? 0} rate-limited (429)`,
+            tone: (metrics?.upstreamFailures ?? 0) > 0 ? "warn" : "default",
+          },
+        ]}
+      />
 
       <div className="overview-grid">
         <Panel
           title="Traffic by route"
-          subtitle="Most active paths · current process"
-          className="traffic-panel"
+          subtitle="Top active endpoints in current process"
+          flush
+          footnote={
+            <>
+              <span className="live-indicator" /> Polling /metrics every 10s
+            </>
+          }
         >
           {byRoute.length ? (
             <div className="route-bars">
               {byRoute.map(([path, count], index) => (
                 <div className="route-bar-row" key={path}>
                   <div className="route-bar-label">
-                    <span className={`route-bar-index route-bar-index-${index + 1}`}>
-                      {String(index + 1).padStart(2, "0")}
-                    </span>
+                    <span className="route-bar-index">{String(index + 1).padStart(2, "0")}</span>
                     <code>{path}</code>
                     <strong>{compactNumber(count)}</strong>
                   </div>
                   <div className="bar-track">
-                    <span style={{ width: `${Math.max(4, (count / maxRouteCount) * 100)}%` }} />
+                    <span style={{ width: `${Math.max(3, (count / maxRouteCount) * 100)}%` }} />
                   </div>
                 </div>
               ))}
@@ -1348,47 +1350,24 @@ function OverviewPage({
           ) : (
             <EmptyState
               icon={Activity}
-              title="No gateway traffic yet"
-              detail="Send a tenant request through a configured route to populate live counters."
+              title="No traffic recorded"
+              detail="Send an authenticated request through a published route to populate live counters."
             />
           )}
-          <div className="panel-footnote">
-            <span className="live-pulse" /> Counters reset when the gateway process restarts.
-          </div>
         </Panel>
 
-        <Panel
-          title="System health"
-          subtitle="Dependency readiness and routing posture"
-          className="health-panel"
-        >
+        <Panel title="Dependency readiness" subtitle="Live probes from /ready" flush>
           <div className="dependency-list">
             {dependencies.map(({ label, value }) => (
               <div className="dependency-row" key={label}>
-                <span className="dependency-icon">
-                  {label === "PostgreSQL" ? (
-                    <Server size={16} />
-                  ) : label === "Redis" ? (
-                    <Zap size={16} />
-                  ) : (
-                    <Activity size={16} />
-                  )}
-                </span>
                 <span className="dependency-name">{label}</span>
                 <StatusBadge
-                  label={
-                    value === "ready"
-                      ? "Operational"
-                      : value === "unknown"
-                        ? "Unknown"
-                        : "Unavailable"
-                  }
+                  label={value === "ready" ? "Ready" : value === "unknown" ? "Unknown" : "Down"}
                   tone={value === "ready" ? "good" : value === "unknown" ? "neutral" : "bad"}
                 />
               </div>
             ))}
           </div>
-          <div className="health-divider" />
           <div className="health-summary">
             <div>
               <span>Active routes</span>
@@ -1405,32 +1384,30 @@ function OverviewPage({
               </strong>
             </div>
           </div>
-          <button className="text-button" onClick={() => onNavigate("guardrails")}>
-            View resilience posture <ArrowUpRight size={14} />
-          </button>
+          <div className="health-action">
+            <button className="text-button" onClick={() => onNavigate("guardrails")}>
+              Inspect circuit breakers <ArrowUpRight size={13} />
+            </button>
+          </div>
         </Panel>
       </div>
 
-      <div className="overview-grid overview-grid-lower">
+      <div className="overview-grid">
         <Panel
           title="Recent requests"
-          subtitle={
-            tenant
-              ? `Persisted activity for ${tenant.name}`
-              : "Choose a tenant to inspect persisted activity"
-          }
+          subtitle={tenant ? `${tenant.name} · persisted logs` : "Select a tenant to inspect logs"}
+          flush
           action={
-            <button className="text-button" onClick={() => onNavigate("analytics")}>
-              View analytics <ArrowUpRight size={14} />
+            <button className="text-button" onClick={() => onNavigate("logs")}>
+              All logs <ArrowUpRight size={13} />
             </button>
           }
-          className="requests-panel"
         >
           {!tenant ? (
             <EmptyState
               icon={Users}
-              title="Select a tenant"
-              detail="Tenant request logs are scoped. Select one in the top bar or create a tenant to get started."
+              title="No tenant selected"
+              detail="Select a tenant in the header bar or create one to inspect request logs."
               action={
                 <button className="button button-small button-outline" onClick={onConnectTenant}>
                   Manage tenants
@@ -1438,25 +1415,26 @@ function OverviewPage({
               }
             />
           ) : recentLogs.length ? (
-            <RequestTable logs={recentLogs} compact />
+            <RequestTable logs={recentLogs} />
           ) : (
             <EmptyState
               icon={Clock3}
-              title="Nothing recorded yet"
-              detail="Authenticated tenant traffic will appear here after it passes through a gateway route."
+              title="No persisted requests"
+              detail="Traffic appears here after the background worker processes outbox events."
             />
           )}
         </Panel>
+
         <Panel
-          title="Tenant snapshot"
+          title="Tenant outcome ratio"
           subtitle={tenant ? tenant.slug : "No tenant selected"}
-          className="snapshot-panel"
+          flush
         >
           {tenant ? (
             <div className="snapshot-content">
               <div className="snapshot-total">
                 <strong>{compactNumber(analytics?.total ?? 0)}</strong>
-                <span>persisted requests</span>
+                <span>total persisted requests</span>
               </div>
               <div className="snapshot-progress">
                 <span
@@ -1467,16 +1445,16 @@ function OverviewPage({
               </div>
               <div className="snapshot-breakdown">
                 <span>
-                  <i className="legend-dot legend-success" /> Successful{" "}
+                  <i className="legend-dot legend-success" /> 2xx/3xx{" "}
                   <strong>{analytics?.successful ?? 0}</strong>
                 </span>
                 <span>
-                  <i className="legend-dot legend-error" /> Failed{" "}
+                  <i className="legend-dot legend-error" /> 4xx/5xx{" "}
                   <strong>{analytics?.failed ?? 0}</strong>
                 </span>
               </div>
               <div className="snapshot-meta">
-                <span>Tenant status</span>
+                <span>Status</span>
                 <StatusBadge
                   label={tenant.active ? "Active" : "Paused"}
                   tone={tenant.active ? "good" : "warning"}
@@ -1487,7 +1465,7 @@ function OverviewPage({
             <EmptyState
               icon={Users}
               title="No tenant selected"
-              detail="Tenant-specific analytics will appear once you select a workspace."
+              detail="Select a tenant to view persisted traffic ratios."
               action={
                 <button className="button button-small button-outline" onClick={onConnectTenant}>
                   Select tenant
@@ -1527,48 +1505,51 @@ function TenantsPage({
   return (
     <>
       <div className="content-grid content-grid-aside">
-        <Panel title="Create a tenant" subtitle="Provision an isolated customer workspace.">
+        <Panel title="Create tenant" subtitle="Provision an isolated workspace for API keys and routes.">
           <form className="form-stack" onSubmit={submitCreate}>
-            <Field label="Display name" hint="A name your team will recognize.">
-              <input
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder="e.g. Northstar Labs"
-                maxLength={200}
-                required
-              />
-            </Field>
-            <Field label="Slug" hint="Lowercase letters, numbers, and hyphens.">
-              <input
-                value={slug}
-                onChange={(event) =>
-                  setSlug(event.target.value.replace(/[^a-zA-Z0-9-]/g, "").toLowerCase())
-                }
-                placeholder="northstar-labs"
-                pattern="[a-z0-9-]+"
-                required
-              />
-            </Field>
+            <div className="form-row">
+              <Field label="Display name">
+                <input
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder="Northstar Labs"
+                  maxLength={200}
+                  required
+                />
+              </Field>
+              <Field label="Slug" hint="Lowercase letters, digits, hyphens.">
+                <input
+                  value={slug}
+                  onChange={(event) =>
+                    setSlug(event.target.value.replace(/[^a-zA-Z0-9-]/g, "").toLowerCase())
+                  }
+                  placeholder="northstar-labs"
+                  pattern="[a-z0-9-]+"
+                  required
+                />
+              </Field>
+            </div>
             <button className="button button-primary" type="submit" disabled={busy}>
-              <Plus size={16} /> Create tenant
+              <Plus size={14} /> Create tenant
             </button>
           </form>
         </Panel>
-        <Panel title="Tenant directory" subtitle="A server-wide view of configured workspaces.">
+        <Panel title="Directory count" subtitle="Loaded from PostgreSQL">
           <div className="directory-count">
             <strong>{tenants.length}</strong>
-            <span>tenant{tenants.length === 1 ? "" : "s"} configured</span>
+            <span>tenant{tenants.length === 1 ? "" : "s"}</span>
           </div>
           <div className="inline-note">
-            <Shield size={15} /> The directory is loaded from PostgreSQL when you connect and
-            refresh.
+            <Shield size={14} /> Selecting a tenant scopes API keys, routes, upstreams, logs, and
+            rate limits.
           </div>
         </Panel>
       </div>
 
       <Panel
-        title="Gateway tenants"
-        subtitle={`${tenants.length} tenant${tenants.length === 1 ? "" : "s"} in this workspace`}
+        title="Tenants"
+        subtitle={`${tenants.length} configured`}
+        flush
       >
         {tenants.length ? (
           <div className="tenant-list">
@@ -1582,7 +1563,7 @@ function TenantsPage({
                 <div className="tenant-row-main">
                   <strong>{item.name}</strong>
                   <span>
-                    {item.slug} <i>·</i> {item.id}
+                    {item.slug} · {item.id}
                   </span>
                 </div>
                 <StatusBadge
@@ -1590,15 +1571,15 @@ function TenantsPage({
                   tone={item.active ? "good" : "warning"}
                 />
                 <span className="tenant-created">{dateLabel(item.createdAt)}</span>
-                <ArrowUpRight size={16} className="tenant-open-icon" />
+                <ArrowUpRight size={14} className="tenant-open-icon" />
               </button>
             ))}
           </div>
         ) : (
           <EmptyState
             icon={Users}
-            title="No tenants in this browser yet"
-            detail="Create one above, or add an existing tenant by ID."
+            title="No tenants yet"
+            detail="Create a tenant above to start issuing API keys and publishing routes."
           />
         )}
       </Panel>
@@ -1636,7 +1617,7 @@ function KeysPage({
   return (
     <>
       <div className="content-grid content-grid-aside">
-        <Panel title="Issue a credential" subtitle={`New key for ${tenant.name}`}>
+        <Panel title="Issue API key" subtitle={`Scoped to ${tenant.name}`}>
           <form
             className="form-stack"
             onSubmit={(event) => {
@@ -1645,24 +1626,24 @@ function KeysPage({
               setName("");
             }}
           >
-            <Field label="Key name" hint="Use a service or environment name.">
+            <Field label="Label" hint="Service or environment identifier.">
               <input
                 value={name}
                 onChange={(event) => setName(event.target.value)}
-                placeholder="e.g. production-api"
+                placeholder="production-api"
                 maxLength={200}
               />
             </Field>
             <button className="button button-primary" type="submit" disabled={busy}>
-              <Plus size={16} /> Create API key
+              <Plus size={14} /> Issue key
             </button>
           </form>
           <div className="inline-note">
-            <LockKeyhole size={15} /> The secret is returned once. Store it in your application’s
-            secret manager.
+            <LockKeyhole size={14} /> Only the HMAC hash is stored. Copy the secret immediately after
+            creation.
           </div>
         </Panel>
-        <Panel title="Verify a key" subtitle="Check a tenant credential against the live gateway.">
+        <Panel title="Verify key" subtitle="Calls GET /tenant/me">
           <form
             className="form-stack"
             onSubmit={(event) => {
@@ -1670,18 +1651,18 @@ function KeysPage({
               void onTest(testSecret.trim());
             }}
           >
-            <Field label="Tenant API key">
+            <Field label="Secret">
               <input
                 type="password"
                 autoComplete="off"
                 value={testSecret}
                 onChange={(event) => setTestSecret(event.target.value)}
-                placeholder="ngw_live_…"
+                placeholder="ngw_live_..."
                 required
               />
             </Field>
             <button className="button button-outline" type="submit" disabled={busy}>
-              <ShieldCheck size={16} /> Verify key
+              <ShieldCheck size={14} /> Check credential
             </button>
           </form>
         </Panel>
@@ -1690,13 +1671,14 @@ function KeysPage({
       <Panel
         title="Credentials"
         subtitle={`${activeKeys.length} active · ${keys.length - activeKeys.length} revoked`}
+        flush
       >
         {keys.length ? (
           <div className="table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Credential</th>
+                  <th>Name</th>
                   <th>Prefix</th>
                   <th>Created</th>
                   <th>Last used</th>
@@ -1714,8 +1696,8 @@ function KeysPage({
                     <td>
                       <code className="key-prefix">{key.prefix}••••••</code>
                     </td>
-                    <td>{dateLabel(key.createdAt)}</td>
-                    <td>{dateLabel(key.lastUsedAt)}</td>
+                    <td className="mono">{dateLabel(key.createdAt)}</td>
+                    <td className="mono">{dateLabel(key.lastUsedAt)}</td>
                     <td>
                       <StatusBadge
                         label={
@@ -1748,7 +1730,7 @@ function KeysPage({
           <EmptyState
             icon={KeyRound}
             title="No API keys issued"
-            detail="Create a key to authenticate requests for this tenant."
+            detail="Issue a credential to authenticate requests for this tenant."
           />
         )}
       </Panel>
@@ -1772,24 +1754,19 @@ function KeysPage({
               onClick={onDismissSecret}
               aria-label="Close"
             >
-              <X size={18} />
+              <X size={15} />
             </button>
-            <div className="modal-icon">
-              <KeyRound size={20} />
-            </div>
-            <div className="eyebrow">ONE-TIME SECRET</div>
-            <h2 id="secret-title">Copy this API key now</h2>
-            <p>Nexus stores only a hash. This is the only time the complete key will be visible.</p>
+            <h2 id="secret-title">Save this API key</h2>
+            <p>Only a keyed hash is stored in PostgreSQL. This secret will not be shown again.</p>
             <div className="secret-value">
               <code>{newKey.secret}</code>
               <CopyButton value={newKey.secret} />
             </div>
             <div className="modal-warning">
-              <AlertTriangle size={16} /> Keep it private. Do not put it in source control or
-              screenshots.
+              <AlertTriangle size={14} /> Store in a secret manager. Never commit to git.
             </div>
             <button className="button button-primary button-wide" onClick={onDismissSecret}>
-              I’ve saved the key
+              Done
             </button>
           </section>
         </div>
@@ -1845,7 +1822,9 @@ function RoutingPage({
   const [balancingStrategy, setBalancingStrategy] = useState("ROUND_ROBIN");
   const [retryCount, setRetryCount] = useState("0");
   const [requireRequestSignature, setRequireRequestSignature] = useState(false);
-  const [activeUpstreamSelections, setActiveUpstreamSelections] = useState<Record<string, string>>({});
+  const [activeUpstreamSelections, setActiveUpstreamSelections] = useState<Record<string, string>>(
+    {},
+  );
 
   if (!tenant) return <TenantRequired feature="Routing configuration" onGoTenants={onGoTenants} />;
 
@@ -1894,7 +1873,7 @@ function RoutingPage({
   return (
     <>
       <div className="content-grid content-grid-equal">
-        <Panel title="Register an upstream" subtitle="Add an origin service to this tenant.">
+        <Panel title="Register upstream" subtitle="Add a backend service target.">
           <form className="form-stack" onSubmit={submitUpstream}>
             <Field label="Service name">
               <input
@@ -1904,19 +1883,16 @@ function RoutingPage({
                 required
               />
             </Field>
-            <Field
-              label="Base URL"
-              hint="The gateway container must be able to reach this address."
-            >
+            <Field label="Base URL" hint="Must be reachable from the gateway container.">
               <input
                 type="url"
                 value={baseUrl}
                 onChange={(event) => setBaseUrl(event.target.value)}
-                placeholder="https://api.example.com"
+                placeholder="http://host.docker.internal:3457"
                 required
               />
             </Field>
-            <Field label="Health check path" hint="A successful 2xx GET keeps this upstream eligible for traffic.">
+            <Field label="Health check path" hint="2xx GET keeps target eligible.">
               <input
                 value={healthCheckPath}
                 onChange={(event) => setHealthCheckPath(event.target.value)}
@@ -1926,7 +1902,7 @@ function RoutingPage({
               />
             </Field>
             <div className="form-row">
-              <Field label="Traffic weight">
+              <Field label="Weight (1–100)">
                 <input
                   type="number"
                   min="1"
@@ -1948,18 +1924,19 @@ function RoutingPage({
               </Field>
             </div>
             <button className="button button-primary" type="submit" disabled={busy}>
-              <Plus size={16} /> Add upstream
+              <Plus size={14} /> Add upstream
             </button>
           </form>
         </Panel>
-        <Panel title="Publish a route" subtitle="Map a public path to one or more upstreams.">
+
+        <Panel title="Publish route" subtitle="Map a public path to upstream targets.">
           <form className="form-stack" onSubmit={submitRoute}>
             <div className="form-row">
               <Field label="Route name">
                 <input
                   value={routeName}
                   onChange={(event) => setRouteName(event.target.value)}
-                  placeholder="Public catalog"
+                  placeholder="Catalog API"
                   required
                 />
               </Field>
@@ -1967,12 +1944,12 @@ function RoutingPage({
                 <input
                   value={publicPath}
                   onChange={(event) => setPublicPath(event.target.value)}
-                  placeholder="/v1/catalog"
+                  placeholder="/catalog"
                   required
                 />
               </Field>
             </div>
-            <Field label="Allowed methods">
+            <Field label="Methods">
               <div className="method-picker">
                 {["GET", "POST", "PUT", "PATCH", "DELETE"].map((method) => (
                   <button
@@ -1987,7 +1964,7 @@ function RoutingPage({
               </div>
             </Field>
             <div className="form-row">
-              <Field label="Traffic strategy">
+              <Field label="Strategy">
                 <select
                   value={balancingStrategy}
                   onChange={(event) => setBalancingStrategy(event.target.value)}
@@ -1995,12 +1972,12 @@ function RoutingPage({
                   <option value="ROUND_ROBIN">Round robin</option>
                   <option value="WEIGHTED_ROUND_ROBIN">Weighted round robin</option>
                   <option value="LEAST_CONNECTIONS">Least connections</option>
-                  <option value="CANARY">Canary by upstream weight</option>
-                  <option value="BLUE_GREEN">Blue-green deployment</option>
+                  <option value="CANARY">Canary by weight</option>
+                  <option value="BLUE_GREEN">Blue-green</option>
                   <option value="STICKY_SESSION">Sticky sessions</option>
                 </select>
               </Field>
-              <Field label="Retry count" hint="Bodyless GET/HEAD/OPTIONS only, up to 5 attempts.">
+              <Field label="Retries (0–5)" hint="GET/HEAD/OPTIONS without body.">
                 <input
                   type="number"
                   min="0"
@@ -2011,21 +1988,18 @@ function RoutingPage({
                 />
               </Field>
             </div>
-            <label className="flex items-start gap-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm text-slate-700">
+            <label className="checkbox-row">
               <input
                 type="checkbox"
                 checked={requireRequestSignature}
                 onChange={(event) => setRequireRequestSignature(event.target.checked)}
               />
               <span>
-                <strong>Require signed requests</strong>
-                <small className="block">Require timestamped HMAC signatures made with the tenant API key.</small>
+                <strong>Require HMAC request signing</strong>
+                <small>Validates x-nexus-timestamp and x-nexus-signature headers.</small>
               </span>
             </label>
-            <Field
-              label="Upstream targets"
-              hint="Select multiple targets to enable load balancing."
-            >
+            <Field label="Targets">
               {upstreams.length ? (
                 <div className="upstream-picker">
                   {upstreams.map((upstream) => (
@@ -2050,7 +2024,7 @@ function RoutingPage({
                   ))}
                 </div>
               ) : (
-                <div className="subtle-empty">Add an upstream before publishing a route.</div>
+                <div className="subtle-empty">Register an upstream target first.</div>
               )}
             </Field>
             <button
@@ -2063,15 +2037,16 @@ function RoutingPage({
                 (["CANARY", "BLUE_GREEN"].includes(balancingStrategy) && upstreamIds.length < 2)
               }
             >
-              <RouteIcon size={16} /> Publish route
+              <RouteIcon size={14} /> Publish route
             </button>
           </form>
         </Panel>
       </div>
 
       <Panel
-        title="Configured routes"
+        title="Published routes"
         subtitle={`${routes.length} route${routes.length === 1 ? "" : "s"} · ${tenant.name}`}
+        flush
       >
         {routes.length ? (
           <div className="table-wrap">
@@ -2082,7 +2057,7 @@ function RoutingPage({
                   <th>Public path</th>
                   <th>Methods</th>
                   <th>Targets</th>
-                  <th>Traffic policy</th>
+                  <th>Policy</th>
                   <th>Status</th>
                 </tr>
               </thead>
@@ -2103,17 +2078,14 @@ function RoutingPage({
                         ))}
                       </div>
                     </td>
-                    <td>
-                      {route.upstreamIds.length || (route.upstreamId ? 1 : 0)} upstream
-                      {(route.upstreamIds.length || (route.upstreamId ? 1 : 0)) === 1 ? "" : "s"}
-                    </td>
+                    <td className="mono">{route.upstreamIds.length || (route.upstreamId ? 1 : 0)}</td>
                     <td>
                       <div className="table-primary">
                         {route.balancingStrategy.replaceAll("_", " ")}
                       </div>
                       <div className="table-secondary">
                         {route.retryCount} retries
-                        {route.requireRequestSignature ? " · signed requests" : ""}
+                        {route.requireRequestSignature ? " · signed" : ""}
                       </div>
                     </td>
                     <td>
@@ -2122,47 +2094,54 @@ function RoutingPage({
                           label={route.active ? "Active" : "Paused"}
                           tone={route.active ? "good" : "warning"}
                         />
-                        {route.balancingStrategy === "BLUE_GREEN" && (() => {
-                          const targetIds = route.upstreamIds.length
-                            ? route.upstreamIds
-                            : route.upstreamId
-                              ? [route.upstreamId]
-                              : [];
-                          const activeId = activeUpstreamSelections[route.id] ??
-                            route.activeUpstreamId ??
-                            targetIds[0] ??
-                            "";
-                          return (
-                            <form
-                              className="mt-2 flex flex-wrap items-center gap-2"
-                              onSubmit={(event) => {
-                                event.preventDefault();
-                                if (activeId) void onSwitchBlueGreen(route.id, activeId);
-                              }}
-                            >
-                              <select
-                                aria-label={`Active deployment for ${route.name}`}
-                                className="min-w-0 rounded-lg border border-slate-200 bg-white px-2 py-2 text-sm"
-                                value={activeId}
-                                onChange={(event) => setActiveUpstreamSelections((current) => ({
-                                  ...current,
-                                  [route.id]: event.target.value,
-                                }))}
+                        {route.balancingStrategy === "BLUE_GREEN" &&
+                          (() => {
+                            const targetIds = route.upstreamIds.length
+                              ? route.upstreamIds
+                              : route.upstreamId
+                                ? [route.upstreamId]
+                                : [];
+                            const activeId =
+                              activeUpstreamSelections[route.id] ??
+                              route.activeUpstreamId ??
+                              targetIds[0] ??
+                              "";
+                            return (
+                              <form
+                                className="blue-green-form"
+                                onSubmit={(event) => {
+                                  event.preventDefault();
+                                  if (activeId) void onSwitchBlueGreen(route.id, activeId);
+                                }}
                               >
-                                {upstreams
-                                  .filter((upstream) => targetIds.includes(upstream.id))
-                                  .map((upstream) => (
-                                    <option key={upstream.id} value={upstream.id}>
-                                      {upstream.name}
-                                    </option>
-                                  ))}
-                              </select>
-                              <button className="button button-outline button-small" type="submit" disabled={busy}>
-                                Switch
-                              </button>
-                            </form>
-                          );
-                        })()}
+                                <select
+                                  aria-label={`Active deployment for ${route.name}`}
+                                  value={activeId}
+                                  onChange={(event) =>
+                                    setActiveUpstreamSelections((current) => ({
+                                      ...current,
+                                      [route.id]: event.target.value,
+                                    }))
+                                  }
+                                >
+                                  {upstreams
+                                    .filter((upstream) => targetIds.includes(upstream.id))
+                                    .map((upstream) => (
+                                      <option key={upstream.id} value={upstream.id}>
+                                        {upstream.name}
+                                      </option>
+                                    ))}
+                                </select>
+                                <button
+                                  className="button button-outline button-small"
+                                  type="submit"
+                                  disabled={busy}
+                                >
+                                  Switch
+                                </button>
+                              </form>
+                            );
+                          })()}
                       </div>
                     </td>
                   </tr>
@@ -2174,40 +2153,38 @@ function RoutingPage({
           <EmptyState
             icon={RouteIcon}
             title="No routes published"
-            detail="Add an upstream, choose a public path, and publish your first route above."
+            detail="Add an upstream and publish a route above."
           />
         )}
       </Panel>
 
       <Panel
-        title="Upstream services"
-        subtitle={`${upstreams.length} configured target${upstreams.length === 1 ? "" : "s"}`}
+        title="Upstream targets"
+        subtitle={`${upstreams.length} registered`}
+        flush
       >
         {upstreams.length ? (
           <div className="upstream-grid">
             {upstreams.map((upstream) => (
               <article className="upstream-card" key={upstream.id}>
                 <div className="upstream-card-top">
-                  <span className="upstream-service-icon">
-                    <Server size={17} />
-                  </span>
+                  <h3>{upstream.name}</h3>
                   <StatusBadge
                     label={upstream.healthy ? "Healthy" : "Unhealthy"}
                     tone={upstream.healthy ? "good" : "bad"}
                   />
                 </div>
-                <h3>{upstream.name}</h3>
                 <code className="upstream-url">{upstream.baseUrl}</code>
                 <div className="upstream-card-meta">
                   <span>
-                    Weight <strong>{upstream.weight}</strong>
+                    Health <strong>{upstream.healthCheckPath}</strong>
                   </span>
                   <span>
-                    Timeout <strong>{upstream.timeoutMs} ms</strong>
+                    Timeout <strong>{upstream.timeoutMs}ms</strong>
                   </span>
                 </div>
                 <form
-                  className="mt-3 flex flex-wrap items-end gap-2"
+                  className="weight-form"
                   onSubmit={(event) => {
                     event.preventDefault();
                     const form = new FormData(event.currentTarget);
@@ -2218,7 +2195,7 @@ function RoutingPage({
                   }}
                 >
                   <label>
-                    Canary weight
+                    Weight (1–100)
                     <input
                       key={`${upstream.id}-${upstream.weight}`}
                       name="weight"
@@ -2232,11 +2209,11 @@ function RoutingPage({
                     />
                   </label>
                   <button className="button button-outline button-small" type="submit" disabled={busy}>
-                    Save weight
+                    Save
                   </button>
                 </form>
                 <div className="upstream-breaker">
-                  <span>Circuit</span>
+                  <span>Circuit breaker</span>
                   <StatusBadge
                     label={upstream.circuitState.replace("_", " ")}
                     tone={
@@ -2254,8 +2231,8 @@ function RoutingPage({
         ) : (
           <EmptyState
             icon={Server}
-            title="No upstream services"
-            detail="Register one or more origins to make routes available."
+            title="No upstreams registered"
+            detail="Register a target service above to enable routing."
           />
         )}
       </Panel>
@@ -2289,84 +2266,82 @@ function AnalyticsPage({
 
   return (
     <>
-      <div className="analytics-summary">
-        <MetricCard
-          label="Persisted requests"
-          value={compactNumber(analytics?.total ?? 0)}
-          detail="Stored for this tenant"
-          icon={Activity}
-          tone="blue"
-        />
-        <MetricCard
-          label="Successful"
-          value={compactNumber(analytics?.successful ?? 0)}
-          detail="2xx and 3xx responses"
-          icon={Check}
-          tone="green"
-        />
-        <MetricCard
-          label="Failed"
-          value={compactNumber(analytics?.failed ?? 0)}
-          detail="4xx and 5xx responses"
-          icon={AlertTriangle}
-          tone="amber"
-        />
-        <MetricCard
-          label="P95 latency"
-          value={`${(analytics?.p95LatencyMs ?? 0).toFixed(0)} ms`}
-          detail={`Average ${(analytics?.averageLatencyMs ?? 0).toFixed(1)} ms`}
-          icon={Gauge}
-          tone="slate"
-        />
-      </div>
+      <TelemetryStrip
+        items={[
+          {
+            label: "Persisted requests",
+            value: compactNumber(analytics?.total ?? 0),
+            detail: tenant.slug,
+          },
+          {
+            label: "Successful (2xx/3xx)",
+            value: compactNumber(analytics?.successful ?? 0),
+            detail: analytics?.total
+              ? `${Math.round((analytics.successful / analytics.total) * 100)}% of total`
+              : "No data",
+            tone: "good",
+          },
+          {
+            label: "Failed (4xx/5xx)",
+            value: compactNumber(analytics?.failed ?? 0),
+            detail: "Client and upstream errors",
+            tone: (analytics?.failed ?? 0) > 0 ? "warn" : "default",
+          },
+          {
+            label: "P95 latency",
+            value: (analytics?.p95LatencyMs ?? 0).toFixed(0),
+            unit: "ms",
+            detail: `Mean ${(analytics?.averageLatencyMs ?? 0).toFixed(1)} ms`,
+          },
+        ]}
+      />
+
       <div className="content-grid content-grid-equal">
         <BreakdownPanel
-          title="Requests by route"
-          icon={RouteIcon}
+          title="By route"
           entries={routeBreakdown}
-          empty="Routes will appear after authenticated requests pass through the gateway."
+          empty="Routes appear after traffic passes through the gateway."
         />
         <BreakdownPanel
-          title="Response codes"
-          icon={Activity}
+          title="By status code"
           entries={statusBreakdown}
           empty="No response codes recorded yet."
         />
         <BreakdownPanel
-          title="Methods"
-          icon={ArrowUpRight}
+          title="By HTTP method"
           entries={methodBreakdown}
           empty="No HTTP methods recorded yet."
         />
-        <Panel title="Process counters" subtitle="In-memory telemetry across all tenants">
+        <Panel title="Process telemetry" subtitle="In-memory across all tenants">
           <div className="process-counters">
             <div>
-              <span>Rate-limit rejections</span>
+              <span>429 limited</span>
               <strong>{metrics?.rateLimitRejections ?? 0}</strong>
             </div>
             <div>
-              <span>Upstream failures</span>
+              <span>502 errors</span>
               <strong>{metrics?.upstreamFailures ?? 0}</strong>
             </div>
             <div>
-              <span>Requests by tenant</span>
+              <span>This tenant</span>
               <strong>{metrics?.byTenant[tenant.id] ?? 0}</strong>
             </div>
           </div>
           <div className="inline-note">
-            <Activity size={15} /> Process counters are reset when the gateway restarts; tenant
-            analytics are persisted.
+            <Activity size={14} /> Process counters reset on restart; tenant logs are persisted in
+            PostgreSQL.
           </div>
         </Panel>
       </div>
-      <Panel title="Request log" subtitle={`Most recent ${logs.length} records · ${tenant.name}`}>
+
+      <Panel title="Request log" subtitle={`Latest ${logs.length} · ${tenant.name}`} flush>
         {logs.length ? (
           <RequestTable logs={logs} />
         ) : (
           <EmptyState
             icon={Clock3}
-            title="No request records yet"
-            detail="Once an API key is used against a configured route, records will be available here."
+            title="No request records"
+            detail="Authenticated tenant traffic will populate this ledger."
           />
         )}
       </Panel>
@@ -2393,70 +2368,69 @@ function GatewayLogsPage({
   const [outcome, setOutcome] = useState<"all" | "successful" | "failed">("all");
 
   if (!tenant) {
-    return <TenantRequired feature="Gateway request logs" onGoTenants={onGoTenants} />;
+    return <TenantRequired feature="Gateway logs" onGoTenants={onGoTenants} />;
   }
 
   const normalizedSearch = search.trim().toLowerCase();
   const filtered = logs.filter((log) => {
-    const matchesText = !normalizedSearch ||
+    const matchesText =
+      !normalizedSearch ||
       `${log.method} ${log.route} ${log.statusCode}`.toLowerCase().includes(normalizedSearch);
-    const matchesOutcome = outcome === "all" ||
-      (outcome === "failed" ? log.statusCode >= 400 : log.statusCode < 400);
+    const matchesOutcome =
+      outcome === "all" || (outcome === "failed" ? log.statusCode >= 400 : log.statusCode < 400);
     return matchesText && matchesOutcome;
   });
   const successful = logs.filter((log) => log.statusCode < 400).length;
   const failed = logs.length - successful;
 
   return (
-    <div className="space-y-5">
-      <div className="grid gap-3 md:grid-cols-3">
-        <MetricCard
-          label="Recent requests"
-          value={compactNumber(logs.length)}
-          detail="Most recent persisted records"
-          icon={Activity}
-          tone="blue"
-        />
-        <MetricCard
-          label="Successful"
-          value={compactNumber(successful)}
-          detail="2xx and 3xx responses"
-          icon={Check}
-          tone="green"
-        />
-        <MetricCard
-          label="Failed"
-          value={compactNumber(failed)}
-          detail="4xx and 5xx responses"
-          icon={AlertTriangle}
-          tone={failed ? "amber" : "slate"}
-        />
-      </div>
+    <>
+      <TelemetryStrip
+        items={[
+          { label: "Loaded records", value: compactNumber(logs.length), detail: "Latest 100 max" },
+          { label: "2xx / 3xx", value: compactNumber(successful), detail: "Successful", tone: "good" },
+          {
+            label: "4xx / 5xx",
+            value: compactNumber(failed),
+            detail: "Errors & rejections",
+            tone: failed > 0 ? "warn" : "default",
+          },
+        ]}
+      />
+
       <Panel
-        title="Gateway request log"
-        subtitle={`${tenant.name} · latest ${logs.length} persisted requests`}
-        className="space-y-4"
+        title="Persisted requests"
+        subtitle={tenant.name}
+        flush
         action={
-          <button className="button button-outline button-small" onClick={onRefresh} disabled={loading}>
-            <RefreshCw size={15} className={loading ? "spin" : ""} />
+          <button
+            className="button button-outline button-small"
+            onClick={onRefresh}
+            disabled={loading}
+          >
+            <RefreshCw size={13} className={loading ? "spin" : ""} />
             {loading ? "Refreshing" : "Refresh"}
           </button>
         }
+        footnote={
+          <>
+            <span className="live-indicator" /> Auto-refreshes every 10s
+          </>
+        }
       >
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <label className="flex min-w-0 flex-1 items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-500">
-            <Search size={16} aria-hidden="true" />
+        <div className="toolbar">
+          <label className="search-box">
+            <Search size={14} aria-hidden="true" />
             <input
               aria-label="Search gateway logs"
-              className="min-w-0 flex-1 border-0 bg-transparent text-sm text-slate-800 outline-none"
-              placeholder="Search method, route, or status"
+              placeholder="Filter by method, path, or status code"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
           </label>
           <select
             aria-label="Filter request outcome"
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700"
+            className="toolbar-select"
             value={outcome}
             onChange={(event) => setOutcome(event.target.value as typeof outcome)}
           >
@@ -2464,24 +2438,31 @@ function GatewayLogsPage({
             <option value="successful">Successful</option>
             <option value="failed">Failed</option>
           </select>
+          <span className="toolbar-count">{filtered.length} shown</span>
         </div>
-        {error && <div className="notice notice-bad" role="alert">{error}</div>}
+
+        {error && (
+          <div className="notice notice-bad panel-alert" role="alert">
+            <AlertTriangle size={14} />
+            <span>{error}</span>
+          </div>
+        )}
+
         {filtered.length ? (
           <RequestTable logs={filtered} />
         ) : (
           <EmptyState
             icon={FileText}
             title={logs.length ? "No matching requests" : "No request records yet"}
-            detail={logs.length
-              ? "Try changing the search or outcome filter."
-              : "Requests appear here after traffic passes through a configured route."}
+            detail={
+              logs.length
+                ? "Adjust the search query or outcome filter."
+                : "Requests appear after traffic flows through a route."
+            }
           />
         )}
-        <div className="inline-note">
-          <Activity size={15} /> Refreshes automatically every 10 seconds while this page is open.
-        </div>
       </Panel>
-    </div>
+    </>
   );
 }
 
@@ -2518,8 +2499,9 @@ function AuditPage({
 
   return (
     <Panel
-      title="Administrator activity"
-      subtitle={`Most recent ${logs.length} events · newest first`}
+      title="Administrative events"
+      subtitle={`Loaded ${logs.length} · newest first`}
+      flush
       action={
         <button
           className="button button-outline button-small"
@@ -2531,34 +2513,34 @@ function AuditPage({
         </button>
       }
     >
-      <div className="audit-toolbar">
-        <label className="audit-search">
-          <Search size={15} aria-hidden="true" />
+      <div className="toolbar">
+        <label className="search-box">
+          <Search size={14} aria-hidden="true" />
           <input
             type="search"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
-            placeholder="Filter action, target, or request ID"
+            placeholder="Filter action, actor, target, or request ID"
             aria-label="Filter audit log"
           />
         </label>
-        <span>{filteredLogs.length} shown</span>
+        <span className="toolbar-count">{filteredLogs.length} shown</span>
       </div>
 
       {error && (
-        <div className="notice notice-bad audit-error" role="alert">
-          <AlertTriangle size={15} />
+        <div className="notice notice-bad panel-alert" role="alert">
+          <AlertTriangle size={14} />
           <span>{error}</span>
         </div>
       )}
 
       {loading && !logs.length ? (
         <div className="audit-loading" role="status">
-          <LoaderCircle size={16} className="spin" /> Loading administrator activity…
+          <LoaderCircle size={15} className="spin" /> Loading audit events…
         </div>
       ) : filteredLogs.length ? (
         <div className="table-wrap">
-          <table className="data-table audit-table">
+          <table className="data-table">
             <thead>
               <tr>
                 <th>Action</th>
@@ -2577,17 +2559,13 @@ function AuditPage({
                   </td>
                   <td>
                     <span className="table-primary">{log.targetType}</span>
-                    <div className="table-secondary">{log.targetId ?? "Global action"}</div>
+                    <div className="table-secondary">{log.targetId ?? "Global"}</div>
                   </td>
                   <td>
-                    {log.tenantId ? (
-                      <code className="audit-id">{log.tenantId}</code>
-                    ) : (
-                      "All tenants"
-                    )}
+                    {log.tenantId ? <code className="audit-id">{log.tenantId}</code> : "Global"}
                   </td>
                   <td>{log.requestId ? <code className="audit-id">{log.requestId}</code> : "—"}</td>
-                  <td>{dateLabel(log.createdAt)}</td>
+                  <td className="mono">{dateLabel(log.createdAt)}</td>
                 </tr>
               ))}
             </tbody>
@@ -2596,11 +2574,11 @@ function AuditPage({
       ) : (
         <EmptyState
           icon={ClipboardList}
-          title={logs.length ? "No matching events" : "No administrator events yet"}
+          title={logs.length ? "No matching events" : "No audit events"}
           detail={
             logs.length
-              ? "Try a different search term."
-              : "Successful tenant, key, route, upstream, and limit changes will appear here."
+              ? "Try a different filter term."
+              : "Mutations to tenants, keys, routes, upstreams, and limits appear here."
           }
         />
       )}
@@ -2635,51 +2613,43 @@ function RabbitMQPage({
   const connected = status?.connection === "connected";
   return (
     <>
-      <div className="metric-grid">
-        <MetricCard
-          label="Broker connection"
-          value={status ? (connected ? "Connected" : "Offline") : "—"}
-          detail={
-            status?.managementAvailable
-              ? "AMQP and management API responding"
-              : "Server-side connection health"
-          }
-          icon={Activity}
-          tone={connected ? "green" : "slate"}
-        />
-        <MetricCard
-          label="Pending outbox"
-          value={compactNumber(status?.pendingOutbox ?? 0)}
-          detail="Durable events awaiting broker confirmation"
-          icon={Clock3}
-          tone="blue"
-        />
-        <MetricCard
-          label="Processing failures"
-          value={compactNumber(status?.processingFailures ?? 0)}
-          detail="Failed consumer attempts, cumulative"
-          icon={AlertTriangle}
-          tone="amber"
-        />
-        <MetricCard
-          label="Retries"
-          value={compactNumber(status?.retries ?? 0)}
-          detail="Confirmed retry deliveries"
-          icon={RefreshCw}
-          tone="slate"
-        />
-        <MetricCard
-          label="Dead-letter ready"
-          value={compactNumber(status?.deadLetterReadyMessages ?? 0)}
-          detail="Messages waiting in dead-letter queues"
-          icon={LockKeyhole}
-          tone={status?.deadLetterReadyMessages ? "amber" : "green"}
-        />
-      </div>
+      <TelemetryStrip
+        items={[
+          {
+            label: "Broker",
+            value: status ? (connected ? "Connected" : "Offline") : "—",
+            detail: status?.managementAvailable ? "AMQP + management API" : "AMQP health",
+            tone: connected ? "good" : "bad",
+          },
+          {
+            label: "Pending outbox",
+            value: compactNumber(status?.pendingOutbox ?? 0),
+            detail: "Awaiting publish confirm",
+            tone: (status?.pendingOutbox ?? 0) > 0 ? "warn" : "default",
+          },
+          {
+            label: "Processing failures",
+            value: compactNumber(status?.processingFailures ?? 0),
+            detail: "Cumulative consumer errors",
+          },
+          {
+            label: "Retries",
+            value: compactNumber(status?.retries ?? 0),
+            detail: "Confirmed retry deliveries",
+          },
+          {
+            label: "Dead letters",
+            value: compactNumber(status?.deadLetterReadyMessages ?? 0),
+            detail: "Ready in *.dead queues",
+            tone: (status?.deadLetterReadyMessages ?? 0) > 0 ? "bad" : "good",
+          },
+        ]}
+      />
 
       <Panel
-        title="Queue activity"
-        subtitle="Ready, unacknowledged, and active consumer counts from RabbitMQ"
+        title="Monitored queues"
+        subtitle="Ready, unacknowledged, and consumer counts"
+        flush
         action={
           <button
             className="button button-outline button-small"
@@ -2690,10 +2660,15 @@ function RabbitMQPage({
             Refresh
           </button>
         }
+        footnote={
+          <>
+            <span className="live-indicator" /> Refreshes every 10s · credentials remain server-side
+          </>
+        }
       >
         {error && (
-          <div className="notice notice-bad audit-error" role="alert">
-            <AlertTriangle size={15} />
+          <div className="notice notice-bad panel-alert" role="alert">
+            <AlertTriangle size={14} />
             <span>{error}</span>
           </div>
         )}
@@ -2701,36 +2676,40 @@ function RabbitMQPage({
           <div className="queue-notice" role="status">
             <span className={`system-dot ${connected ? "system-dot-warn" : "system-dot-bad"}`} />
             {connected
-              ? "The broker is connected, but queue metrics are unavailable."
-              : "RabbitMQ is disconnected. Events remain in PostgreSQL until the broker reconnects."}
+              ? "Broker connected, management API metrics unavailable."
+              : "RabbitMQ disconnected. Events remain persisted in PostgreSQL outbox."}
           </div>
         )}
         {loading && !status ? (
           <div className="audit-loading" role="status">
-            <LoaderCircle size={16} className="spin" /> Loading RabbitMQ metrics…
+            <LoaderCircle size={15} className="spin" /> Loading RabbitMQ metrics…
           </div>
         ) : status?.queues.length ? (
           <div className="table-wrap">
-            <table className="data-table queue-table">
+            <table className="data-table">
               <thead>
                 <tr>
                   <th>Queue</th>
-                  <th>Ready</th>
-                  <th>Unacknowledged</th>
-                  <th>Consumers</th>
+                  <th className="num">Ready</th>
+                  <th className="num">Unacked</th>
+                  <th className="num">Consumers</th>
                   <th>State</th>
                 </tr>
               </thead>
               <tbody>
                 {status.queues.map((queue) => (
                   <tr key={queue.name}>
-                    <td><code className="queue-name">{queue.name}</code></td>
-                    <td>{compactNumber(queue.messagesReady)}</td>
-                    <td>{compactNumber(queue.messagesUnacknowledged)}</td>
-                    <td>{queue.consumers}</td>
+                    <td>
+                      <code className="queue-name">{queue.name}</code>
+                    </td>
+                    <td className="num">{compactNumber(queue.messagesReady)}</td>
+                    <td className="num">{compactNumber(queue.messagesUnacknowledged)}</td>
+                    <td className="num">{queue.consumers}</td>
                     <td>
                       <StatusBadge
-                        label={queue.consumers ? "Consuming" : queue.messagesReady ? "Waiting" : "Idle"}
+                        label={
+                          queue.consumers ? "Consuming" : queue.messagesReady ? "Waiting" : "Idle"
+                        }
                         tone={queue.consumers ? "good" : queue.messagesReady ? "warning" : "neutral"}
                       />
                     </td>
@@ -2742,17 +2721,14 @@ function RabbitMQPage({
         ) : (
           <EmptyState
             icon={Activity}
-            title={status?.managementAvailable ? "No queues reported" : "Queue metrics unavailable"}
+            title={status?.managementAvailable ? "No queues reported" : "Metrics unavailable"}
             detail={
               status?.managementAvailable
-                ? "The RabbitMQ management API returned no monitored queues."
-                : "Check the broker connection and management API permissions."
+                ? "Management API returned no monitored queues."
+                : "Verify broker connection and management API permissions."
             }
           />
         )}
-        <div className="panel-footnote">
-          <span className="live-pulse" /> Refreshes every 10 seconds. Broker credentials are never sent to this page.
-        </div>
       </Panel>
     </>
   );
@@ -2789,8 +2765,8 @@ function GuardrailsPage({
     <>
       <div className="content-grid content-grid-aside">
         <Panel
-          title="Tenant request budget"
-          subtitle="The first matching request policy is applied per tenant API key."
+          title="Rate limit policy"
+          subtitle="Redis-enforced atomic budget per API key."
         >
           <form
             className="form-stack"
@@ -2822,45 +2798,33 @@ function GuardrailsPage({
               </Field>
             </div>
             <div className="policy-preview">
-              <Gauge size={17} />
               <span>
-                Up to <strong>{requests || "—"} requests</strong> every{" "}
-                <strong>{windowSec || "—"} seconds</strong> per API key.
+                Limit: <strong>{requests || "—"} req</strong> /{" "}
+                <strong>{windowSec || "—"}s</strong> per key
               </span>
             </div>
             <button className="button button-primary" type="submit" disabled={busy}>
-              <ShieldCheck size={16} /> Save request budget
+              <ShieldCheck size={14} /> Save policy
             </button>
           </form>
-          <div className="inline-note">
-            <AlertTriangle size={15} /> If no custom policy is set, the gateway default is 100
-            requests per 60 seconds.
-          </div>
         </Panel>
 
-        <Panel title="Resilience signals" subtitle="Live counters from this gateway process.">
+        <Panel title="Resilience counters" subtitle="Current gateway process">
           <div className="resilience-total-grid">
             <div className="resilience-total">
-              <span className="metric-icon metric-icon-amber">
-                <AlertTriangle size={17} />
-              </span>
               <strong>{metrics?.rateLimitRejections ?? 0}</strong>
-              <span>Rate limited</span>
+              <span>429 rejected</span>
             </div>
             <div className="resilience-total">
-              <span className="metric-icon metric-icon-slate">
-                <Activity size={17} />
-              </span>
               <strong>{metrics?.upstreamFailures ?? 0}</strong>
-              <span>Upstream errors</span>
+              <span>502 upstream errors</span>
             </div>
           </div>
           <div className="policy-source">
-            <span>Applied policy</span>
-            <strong>{policy?.name ?? "Gateway default"}</strong>
+            <span>Active policy</span>
+            <strong>{policy?.name ?? "default"}</strong>
             <small>
-              {policy?.source ??
-                `${policy?.requests ?? 100} requests / ${policy?.windowSec ?? 60}s`}
+              {policy?.source ?? `${policy?.requests ?? 100} req / ${policy?.windowSec ?? 60}s`}
             </small>
           </div>
         </Panel>
@@ -2868,7 +2832,8 @@ function GuardrailsPage({
 
       <Panel
         title="Circuit breakers"
-        subtitle="An open circuit temporarily stops sending requests to a failing upstream."
+        subtitle="Opens after 5 consecutive proxied failures; probes again after 30s."
+        flush
       >
         {upstreams.length ? (
           <div className="breaker-list">
@@ -2877,26 +2842,16 @@ function GuardrailsPage({
               const isHalfOpen = upstream.circuitState === "HALF_OPEN";
               return (
                 <div className="breaker-row" key={upstream.id}>
-                  <div
-                    className={`breaker-state-icon ${isOpen ? "breaker-open" : isHalfOpen ? "breaker-half" : "breaker-closed"}`}
-                  >
-                    {isOpen ? (
-                      <X size={16} />
-                    ) : isHalfOpen ? (
-                      <RefreshCw size={16} />
-                    ) : (
-                      <Check size={16} />
-                    )}
-                  </div>
+                  <span
+                    className={`breaker-led ${isOpen ? "breaker-open" : isHalfOpen ? "breaker-half" : ""}`}
+                  />
                   <div className="breaker-main">
                     <strong>{upstream.name}</strong>
                     <span>{upstream.baseUrl}</span>
                   </div>
                   <div className="breaker-availability">
-                    <span>Traffic admission</span>
-                    <strong>
-                      {upstream.acceptingRequests ? "Accepting requests" : "Paused by circuit"}
-                    </strong>
+                    <span>Traffic</span>
+                    <strong>{upstream.acceptingRequests ? "Accepting" : "Paused"}</strong>
                   </div>
                   <StatusBadge
                     label={upstream.circuitState.replace("_", " ")}
@@ -2909,14 +2864,10 @@ function GuardrailsPage({
         ) : (
           <EmptyState
             icon={Shield}
-            title="No circuit states to report"
-            detail="Add an upstream service; its breaker is closed until repeated failures are detected."
+            title="No upstreams configured"
+            detail="Register an upstream target to monitor its circuit breaker."
           />
         )}
-        <div className="inline-note">
-          <CircleHelp size={15} /> Breakers open automatically after repeated upstream failures and
-          return to half-open after the recovery delay.
-        </div>
       </Panel>
     </>
   );
@@ -2924,49 +2875,46 @@ function GuardrailsPage({
 
 function BreakdownPanel({
   title,
-  icon: Icon,
   entries,
   empty,
 }: {
   title: string;
-  icon: typeof Activity;
   entries: [string, number][];
   empty: string;
 }) {
   const max = Math.max(1, ...entries.map(([, count]) => count));
   return (
-    <Panel title={title}>
+    <Panel title={title} flush>
       {entries.length ? (
         <div className="breakdown-list">
           {entries.slice(0, 6).map(([label, count]) => (
             <div className="breakdown-row" key={label}>
               <div className="breakdown-label">
-                <Icon size={14} />
                 <code>{label}</code>
                 <strong>{compactNumber(count)}</strong>
               </div>
               <div className="bar-track">
-                <span style={{ width: `${Math.max(4, (count / max) * 100)}%` }} />
+                <span style={{ width: `${Math.max(3, (count / max) * 100)}%` }} />
               </div>
             </div>
           ))}
         </div>
       ) : (
-        <EmptyState icon={Icon} title="No data to chart" detail={empty} />
+        <EmptyState icon={BarChart3} title="No data" detail={empty} />
       )}
     </Panel>
   );
 }
 
-function RequestTable({ logs, compact = false }: { logs: RequestLog[]; compact?: boolean }) {
+function RequestTable({ logs }: { logs: RequestLog[] }) {
   return (
     <div className="table-wrap">
-      <table className={`data-table request-table ${compact ? "request-table-compact" : ""}`}>
+      <table className="data-table">
         <thead>
           <tr>
             <th>Request</th>
-            <th>Response</th>
-            <th>Latency</th>
+            <th>Status</th>
+            <th className="num">Latency</th>
             <th>Time</th>
           </tr>
         </thead>
@@ -2985,8 +2933,8 @@ function RequestTable({ logs, compact = false }: { logs: RequestLog[]; compact?:
                   tone={log.statusCode < 400 ? "good" : log.statusCode < 500 ? "warning" : "bad"}
                 />
               </td>
-              <td>{log.latencyMs} ms</td>
-              <td>{dateLabel(log.createdAt)}</td>
+              <td className="num">{log.latencyMs} ms</td>
+              <td className="mono">{dateLabel(log.createdAt)}</td>
             </tr>
           ))}
         </tbody>
@@ -3028,7 +2976,7 @@ function EmptyState({
   return (
     <div className="empty-state">
       <div className="empty-icon">
-        <Icon size={19} />
+        <Icon size={16} />
       </div>
       <strong>{title}</strong>
       <p>{detail}</p>
@@ -3041,14 +2989,14 @@ function TenantRequired({ feature, onGoTenants }: { feature: string; onGoTenants
   return (
     <div className="tenant-required">
       <div className="empty-icon">
-        <Users size={20} />
+        <Users size={16} />
       </div>
       <div>
-        <strong>Select a tenant first</strong>
-        <p>{feature} is tenant-scoped. Create a tenant or choose one from the top bar.</p>
+        <strong>Select a tenant</strong>
+        <p>{feature} is tenant-scoped. Choose one in the header bar or open Tenants.</p>
       </div>
-      <button className="button button-primary" onClick={onGoTenants}>
-        Go to tenants <ArrowUpRight size={15} />
+      <button className="button button-primary button-small" onClick={onGoTenants}>
+        Go to tenants <ArrowUpRight size={13} />
       </button>
     </div>
   );
@@ -3068,12 +3016,12 @@ function CopyButton({ value }: { value: string }) {
   return (
     <>
       <button
-        className="icon-button copy-button"
+        className="icon-button"
         aria-label="Copy API key"
         title="Copy API key"
         onClick={() => void copy()}
       >
-        {copyState === "copied" ? <Check size={16} /> : <Copy size={16} />}
+        {copyState === "copied" ? <Check size={14} /> : <Copy size={14} />}
       </button>
       {copyState === "copied" && (
         <span className="copy-feedback" role="status">
@@ -3082,15 +3030,11 @@ function CopyButton({ value }: { value: string }) {
       )}
       {copyState === "failed" && (
         <span className="copy-feedback copy-feedback-error" role="status">
-          Select and copy manually
+          Copy manually
         </span>
       )}
     </>
   );
-}
-
-function AppRoot() {
-  return <App />;
 }
 
 const rootElement = document.getElementById("root");
@@ -3098,7 +3042,7 @@ if (!rootElement) {
   throw new Error("Dashboard root element was not found.");
 }
 const root = createRoot(rootElement);
-root.render(<AppRoot />);
+root.render(<App />);
 
 if (import.meta.hot) {
   import.meta.hot.dispose(() => root.unmount());
