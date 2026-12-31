@@ -53,6 +53,69 @@
   /* Layout */
   --rail-w: 228px;
   --topbar-h: 52px;
+
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  --bg-canvas: #111211;
+  --bg-rail: #151715;
+  --bg-surface: #1a1c1a;
+  --bg-well: #222522;
+  --bg-hover: #202220;
+
+  --rule: #2d302d;
+  --rule-strong: #3e423e;
+  --rule-subtle: #252825;
+
+  --ink: #ededeb;
+  --ink-2: #b4b4ac;
+  --ink-3: #8c8c84;
+  --ink-on-dark: #111211;
+
+  --accent: #f06529;
+  --accent-hover: #ff7a40;
+  --accent-soft: #2a1b14;
+  --accent-rule: #5c3220;
+
+  --good: #4ade80;
+  --good-bg: #13251b;
+  --good-rule: #234732;
+  --warn: #f5b942;
+  --warn-bg: #261f12;
+  --warn-rule: #4f3f1f;
+  --bad: #f87171;
+  --bad-bg: #291616;
+  --bad-rule: #542929;
+  --neutral-bg: #232623;
+  --neutral-rule: #3a3e3a;
+
+  color-scheme: dark;
+}
+
+[data-theme="dark"] .connect-aside {
+  background-image:
+    linear-gradient(to right, rgba(237, 237, 235, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(237, 237, 235, 0.045) 1px, transparent 1px);
+}
+
+[data-theme="dark"] .nav-link:hover {
+  background: rgba(237, 237, 235, 0.055);
+}
+
+[data-theme="dark"] .button-primary:hover:not(:disabled),
+[data-theme="dark"] .button-dark:hover:not(:disabled) {
+  background: #d8d8d4;
+  border-color: #d8d8d4;
+}
+
+[data-theme="dark"] .brand-mark {
+  background: #232623;
+  border: 1px solid var(--rule-strong);
+}
+
+[data-theme="dark"] .modal-backdrop {
+  background: rgba(0, 0, 0, 0.65);
 }
 
 *,

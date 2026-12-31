@@ -17,6 +17,7 @@ import {
   LockKeyhole,
   LogOut,
   Menu,
+  Moon,
   Plus,
   RefreshCw,
   Route as RouteIcon,
@@ -24,6 +25,7 @@ import {
   Server,
   Shield,
   ShieldCheck,
+  Sun,
   Users,
   X,
 } from "lucide-react";
@@ -322,8 +324,19 @@ function BrandMark() {
   );
 }
 
+function initialTheme(): "light" | "dark" {
+  try {
+    const saved = window.localStorage.getItem("nexus-theme");
+    if (saved === "dark" || saved === "light") return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
 function App() {
   const [page, setPage] = useState<Page>("overview");
+  const [theme, setTheme] = useState<"light" | "dark">(initialTheme);
   const [adminKey, setAdminKey] = useState("");
   const [keyInput, setKeyInput] = useState("");
   const [connected, setConnected] = useState(false);
@@ -421,6 +434,15 @@ function App() {
       setLogsLoading(false);
     }
   }, [activeTenantId, adminKey]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    try {
+      window.localStorage.setItem("nexus-theme", theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
 
   useEffect(() => {
     if (!connected || page !== "rabbitmq") return;
@@ -909,6 +931,14 @@ function App() {
               <span className="system-dot" />
               {connected ? "online" : "offline"}
             </span>
+            <button
+              className="icon-button"
+              onClick={() => setTheme((current) => (current === "dark" ? "light" : "dark"))}
+              aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+              title={`Switch to ${theme === "dark" ? "light" : "dark"} theme`}
+            >
+              {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+            </button>
             {connected ? (
               <>
                 <button
